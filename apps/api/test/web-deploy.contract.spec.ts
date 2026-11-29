@@ -1,15 +1,4 @@
-// MUN-0084 drift guard (PR-B, activated). app.muneral.com is proxied by nginx to 127.0.0.1:3501;
-// for weeks nothing listened there and the edge answered 502 while every API check stayed green.
-// The claims below live outside TypeScript and a type-check cannot see them, so they are asserted
-// against the files:
-//   1. the compose stack defines muneral-web and publishes it on loopback 3501 ONLY;
-//   2. no service sits under a profile, so the broker's default build/up (no service argument, no
-//      --profile) builds and starts muneral-api AND muneral-web;
-//   3. muneral-api (the fleet task system) is untouched by the web bring-up;
-//   4. muneral-web has no env_file (the API .env holds database and signing secrets) and receives
-//      exactly the listed names, none of them in a required-variable form that could block the API;
-//   5. the web image build receives the public API origin and starts next on 3501 as non-root.
-// There is deliberately NO assertion about a CI probe step: this change does not touch any workflow.
+// Check the web image and deployment descriptors from the current source tree.
 
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -20,6 +9,7 @@ const read = (...p: string[]) => readFileSync(join(repoRoot, ...p), 'utf8');
 
 const compose = read('docker-compose.prod.yml');
 const dockerfile = read('apps', 'web', 'Dockerfile');
+const workflow = read('.github', 'workflows', 'ci.yml');
 
 /** One service block: from its key to the next two-space-indented key or comment line. */
 const serviceBlock = (name: string): string => {
@@ -36,7 +26,7 @@ const apiService = serviceBlock('muneral-api');
 /** Service keys declared under `services:` (two-space indented, uncommented). */
 const declaredServices = [...compose.matchAll(/^ {2}([a-z][a-z0-9-]*):\s*$/gm)].map((m) => m[1]);
 
-describe('muneral-web deploy descriptors (MUN-0084 PR-B)', () => {
+describe('Muneral Web deployment', () => {
   it('publishes the web on loopback 3501 only', () => {
     expect(webService).toMatch(/"127\.0\.0\.1:3501:3501"/);
     expect(webService).not.toMatch(/"(0\.0\.0\.0:)?3501:3501"/);
@@ -59,25 +49,26 @@ describe('muneral-web deploy descriptors (MUN-0084 PR-B)', () => {
     expect(apiService).toMatch(/healthcheck:[\s\S]*http:\/\/127\.0\.0\.1:3500\/health/);
   });
 
-  it('does not hand the API env_file (database / signing secrets) to the web container', () => {
-    expect(webService).not.toMatch(/env_file/);
-  });
-
-  it('receives exactly the listed environment names, each optional so the API is never blocked', () => {
-    const block = webService.match(/^ {4}environment:\n((?: {6}\S.*\n)+)/m);
-    expect(block).not.toBeNull();
-    const entries = block![1].trimEnd().split('\n').map((l) => l.trim());
-    expect(entries).toEqual([
-      'NEXTAUTH_SECRET: ${NEXTAUTH_SECRET:-}',
-      'GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}',
-      'GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}',
-      'AUTH_TRUST_HOST: "true"',
-    ]);
+  it('uses only the dedicated optional web runtime file', () => {
+    expect(webService).toMatch(/^ {4}env_file:\n {6}- path: \/etc\/muneral\/web-runtime\.env\n {8}required: false\n {4}restart:/m);
+    expect(webService).not.toMatch(/^ {4}environment:/m);
+    expect(apiService).not.toContain('/etc/muneral/web-runtime.env');
   });
 
   it('has a restart policy and an HTTP healthcheck on the served port', () => {
     expect(webService).toMatch(/restart:\s*unless-stopped/);
     expect(webService).toMatch(/healthcheck:[\s\S]*http:\/\/127\.0\.0\.1:3501\//);
+  });
+
+  it('checks the web login response after the stack is brought up', () => {
+    const up = workflow.indexOf('arcanada-compose-broker muneral up');
+    const probe = workflow.indexOf('name: Wait for web healthy');
+    expect(up).toBeGreaterThan(-1);
+    expect(probe).toBeGreaterThan(up);
+    const step = workflow.slice(probe).split('\n\n', 1)[0];
+    expect(step).toContain('http://127.0.0.1:3501/login');
+    expect(step).toContain('[ "$status" = 200 ]');
+    expect(step).toMatch(/\bexit 1\b/);
   });
 
   it('builds from the web Dockerfile with the public API origin (client appends /api/v1 itself)', () => {

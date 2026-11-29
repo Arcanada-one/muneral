@@ -197,7 +197,7 @@ describe('the token request Auth.js makes', () => {
 describe('the ID token of a refresh response', () => {
   it('is kept when it verifies', async () => {
     fake.refreshIdToken = {};
-    expect((await auth.refreshTokens(oidc, 'r1')).idToken?.split('.')).toHaveLength(3);
+    expect((await auth.refreshTokens(oidc, 'r1', token())).idToken?.split('.')).toHaveLength(3);
   });
 
   it.each<[string, IdTokenSpoil]>([
@@ -208,7 +208,7 @@ describe('the ID token of a refresh response', () => {
   ])('is dropped when %s, and the rotation still stands', async (_label, spoil) => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     fake.refreshIdToken = spoil;
-    const result = await auth.refreshTokens(oidc, 'r1');
+    const result = await auth.refreshTokens(oidc, 'r1', token());
     expect(result.idToken).toBeUndefined();
     expect(result.accessToken).toBe('fake-access-1');
     expect(result.refreshToken).toBe('fake-refresh-1');

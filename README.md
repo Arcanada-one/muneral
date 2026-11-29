@@ -30,8 +30,8 @@ With: checklists · dependency graphs · git refs · RBAC · full audit log
   human JWT (`scripts/issue-agent-key.sh`) into the protected credential path;
   see [`apps/api/docs/agent-key-issuance.md`](apps/api/docs/agent-key-issuance.md)
   and [`docs/how-to/issue-per-agent-api-key.md`](docs/how-to/issue-per-agent-api-key.md).
-- **Humans**: GitHub OAuth + Telegram Login Widget
-  (the web service is in the default compose set; preconditions and limits: [`docs/how-to/activate-muneral-web.md`](docs/how-to/activate-muneral-web.md))
+- **Web sign-in**: Auth Arcana OpenID Connect. See the [web activation guide](docs/how-to/activate-muneral-web.md)
+  for service configuration and rollout checks.
 - **RBAC**: Owner / Manager / Developer / Viewer (per workspace + per project)
 
 ## Quick Start (Self-hosted)

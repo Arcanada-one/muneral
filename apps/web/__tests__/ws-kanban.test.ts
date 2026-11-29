@@ -14,6 +14,7 @@ vi.mock('socket.io-client', () => {
       }),
       disconnect: vi.fn(),
       connect: vi.fn(),
+      emit: vi.fn(),
       _emit(event: string, ...args: unknown[]) {
         (eventHandlers[event] ?? []).forEach((cb) => cb(...args));
       },
@@ -40,6 +41,7 @@ type MockSocket = {
   on: ReturnType<typeof vi.fn>;
   disconnect: ReturnType<typeof vi.fn>;
   connect: ReturnType<typeof vi.fn>;
+  emit: ReturnType<typeof vi.fn>;
   _emit: (event: string, ...args: unknown[]) => void;
 };
 
@@ -57,7 +59,7 @@ describe('KanbanWsClient', () => {
 
   const opts: KanbanWsOptions = {
     apiUrl: 'http://localhost:3500',
-    workspaceId: 'ws-1',
+    projectId: 'proj-1',
     accessToken: 'test-jwt',
     onEvent,
     onConnect,
@@ -78,10 +80,8 @@ describe('KanbanWsClient', () => {
   it('calls io() with correct parameters on connect', () => {
     client.connect();
     expect(mockIo).toHaveBeenCalledWith(
-      'http://localhost:3500',
+      'http://localhost:3500/kanban',
       expect.objectContaining({
-        path: '/ws',
-        query: { workspaceId: 'ws-1' },
         auth: { token: 'test-jwt' },
       }),
     );
@@ -92,6 +92,7 @@ describe('KanbanWsClient', () => {
     const socket = getMockSocket();
     socket._emit('connect');
     expect(client.connected).toBe(true);
+    expect(socket.emit).toHaveBeenCalledWith('join:project', { projectId: 'proj-1' });
   });
 
   it('calls onConnect callback when socket connects', () => {
