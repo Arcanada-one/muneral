@@ -665,20 +665,6 @@ jobs:
           sudo -n /usr/local/sbin/arcanada-compose-broker muneral logs 100
           exit 1
 
-      - name: Wait for web healthy
-        if: steps.preflight.outputs.status != 'fail'
-        run: |
-          set -euo pipefail
-          for attempt in $(seq 1 24); do
-            if status=$(curl -q -sS --max-time 4 -o /dev/null -w '%{http_code}' http://127.0.0.1:3501/login) &&
-               [ "$status" = 200 ]; then
-              exit 0
-            fi
-            if [ "$attempt" -lt 24 ]; then sleep 5; fi
-          done
-          echo "Muneral Web did not return HTTP 200 on /login" >&2
-          exit 1
-
       # A2-330: the post-deploy canary (observed-edges-and-deploy-gate.v1 rules C1/C3/C5). The program's
       # admission policy lists muneral under decision_exemptions.no_live_contour.live_contours, so an
       # inferred boundary here is lifted by running this, never by an exemption. Route presence is

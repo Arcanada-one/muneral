@@ -2,8 +2,8 @@
 
 The production proxy for `app.muneral.com` forwards to `127.0.0.1:3501`. The web service is part
 of the default production Compose stack. The existing deploy broker builds and starts it
-with the API. The deploy job checks API health and requires HTTP 200 from the web login
-page. Both checks run over loopback.
+with the API. The deploy workflow checks API health. The web container checks its own
+login page, and the operator checks the web service over loopback after deployment.
 
 ## Prepare the identity provider and runtime configuration
 
@@ -37,8 +37,9 @@ completed configuration and the HTTP/socket acceptance checks as activation prer
 
 1. Confirm the exact reviewed candidate passed the web image smoke check and the browser
    session and Kanban check.
-2. Deploy through the standard broker-backed main workflow. Check that its web login and API
-   health probes passed. Keep the existing loopback binding and nginx route.
+2. Deploy through the standard broker-backed main workflow. Check that its API health probe
+   passed. Require HTTP 200 from `http://127.0.0.1:3501/login` and check the web container
+   health. Keep the existing loopback binding and nginx route.
 3. Check the public `/login` path and the API's version on `/health`. Use an authorized
    test identity to verify OIDC sign-in, an API read, a Kanban subscription, and sign-out.
    An HTTP 200 on `/login` only verifies that the web server responds.

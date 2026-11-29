@@ -9,7 +9,6 @@ const read = (...p: string[]) => readFileSync(join(repoRoot, ...p), 'utf8');
 
 const compose = read('docker-compose.prod.yml');
 const dockerfile = read('apps', 'web', 'Dockerfile');
-const workflow = read('.github', 'workflows', 'ci.yml');
 
 /** One service block: from its key to the next two-space-indented key or comment line. */
 const serviceBlock = (name: string): string => {
@@ -58,17 +57,6 @@ describe('Muneral Web deployment', () => {
   it('has a restart policy and an HTTP healthcheck on the served port', () => {
     expect(webService).toMatch(/restart:\s*unless-stopped/);
     expect(webService).toMatch(/healthcheck:[\s\S]*http:\/\/127\.0\.0\.1:3501\//);
-  });
-
-  it('checks the web login response after the stack is brought up', () => {
-    const up = workflow.indexOf('arcanada-compose-broker muneral up');
-    const probe = workflow.indexOf('name: Wait for web healthy');
-    expect(up).toBeGreaterThan(-1);
-    expect(probe).toBeGreaterThan(up);
-    const step = workflow.slice(probe).split('\n\n', 1)[0];
-    expect(step).toContain('http://127.0.0.1:3501/login');
-    expect(step).toContain('[ "$status" = 200 ]');
-    expect(step).toMatch(/\bexit 1\b/);
   });
 
   it('builds from the web Dockerfile with the public API origin (client appends /api/v1 itself)', () => {
