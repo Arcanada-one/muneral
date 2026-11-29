@@ -132,16 +132,17 @@ jobs:
       - run: 'true'
 EOF
 
-if "$HELPER" assert-workflow-run-names "$WORK/ci.yml" "$WORK/workflows" >"$WORK/assert.out" 2>&1; then
-  if grep -qF 'ok   listener.yml' "$WORK/assert.out"; then
+listener_output="$WORK/regenerate-assert.out"
+if "$HELPER" assert-workflow-run-names "$WORK/ci.yml" "$WORK/workflows" >"$listener_output" 2>&1; then
+  if grep -Fq 'ok   listener.yml' "$listener_output"; then
     pass 'assert-workflow-run-names accepts matching listener'
   else
     fail 'assert-workflow-run-names missing ok line'
-    cat "$WORK/assert.out" >&2
+    cat "$listener_output" >&2
   fi
 else
   fail "assert-workflow-run-names exited $?"
-  cat "$WORK/assert.out" >&2
+  cat "$listener_output" >&2
 fi
 
 # Mismatch must go red.
@@ -158,14 +159,18 @@ jobs:
       - run: 'true'
 EOF
 
-if "$HELPER" assert-workflow-run-names "$WORK/ci.yml" "$WORK/workflows" >"$WORK/assert-bad.out" 2>&1; then
+bad_listener_output="$WORK/regenerate-assert-bad.out"
+if "$HELPER" assert-workflow-run-names "$WORK/ci.yml" "$WORK/workflows" >"$bad_listener_output" 2>&1; then
   fail 'assert-workflow-run-names should refuse mismatched workflows: name'
-  cat "$WORK/assert-bad.out" >&2
-elif [[ "$?" -eq 1 ]] && grep -qF 'bad-listener.yml listens for' "$WORK/assert-bad.out"; then
-  pass 'assert-workflow-run-names refuses mismatched workflows: name'
+  cat "$bad_listener_output" >&2
 else
-  fail 'assert-workflow-run-names did not report the mismatched listener'
-  cat "$WORK/assert-bad.out" >&2
+  rc=$?
+  if [[ "$rc" -eq 1 ]] && grep -Fq 'bad-listener.yml listens for' "$bad_listener_output"; then
+    pass 'assert-workflow-run-names refuses mismatched workflows: name'
+  else
+    fail "assert-workflow-run-names did not report the expected mismatch (exit $rc)"
+    cat "$bad_listener_output" >&2
+  fi
 fi
 
 # --- Case 4: workflow file must not reintroduce the measured SIGPIPE pipes ------
