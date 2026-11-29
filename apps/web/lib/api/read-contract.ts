@@ -2,10 +2,11 @@ import { z } from 'zod';
 import { TASK_STATUSES, type TaskStatus } from '@muneral/types';
 
 // Persisted UUIDs use the hyphenated hex form, including IDs without RFC variant bits.
-const persistedUuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
-const id = z.string().uuid({
-  when: ({ value }) => typeof value === 'string' && !persistedUuid.test(value),
-});
+const persistedUuid = {
+  abort: false,
+  pattern: /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i,
+} satisfies Pick<z.core.$ZodUUIDDef, 'abort' | 'pattern'>;
+const id = z.uuid(persistedUuid);
 const timestamp = z.iso.datetime({ offset: true });
 const task = z.object({
   id, projectId: id, title: z.string(), status: z.custom<TaskStatus>((value) => TASK_STATUSES.includes(value as TaskStatus)),
