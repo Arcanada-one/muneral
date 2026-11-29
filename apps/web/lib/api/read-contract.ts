@@ -1,8 +1,13 @@
 import { z } from 'zod';
 import { TASK_STATUSES, type TaskStatus } from '@muneral/types';
 
-const id = z.string().uuid();
-const timestamp = z.string().datetime({ offset: true });
+// Persisted UUIDs use the hyphenated hex form, including IDs without RFC variant bits.
+const persistedUuid = {
+  abort: false,
+  pattern: /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i,
+} satisfies Pick<z.core.$ZodUUIDDef, 'abort' | 'pattern'>;
+const id = z.uuid(persistedUuid);
+const timestamp = z.iso.datetime({ offset: true });
 const task = z.object({
   id, projectId: id, title: z.string(), status: z.custom<TaskStatus>((value) => TASK_STATUSES.includes(value as TaskStatus)),
   priority: z.enum(['critical', 'high', 'medium', 'low']), actorType: z.enum(['human', 'agent']).nullable(),
@@ -21,7 +26,7 @@ const checklist = z.object({ id, taskId: id, text: z.string(), checked: z.boolea
   position: z.number().int().nullable() });
 const activity = z.object({ id, taskId: id, actorId: id, actorType: z.enum(['human', 'agent']),
   actorName: z.string().optional(), action: z.string(), createdAt: timestamp,
-  payload: z.record(z.unknown()).nullable().optional() });
+  payload: z.record(z.string(), z.unknown()).nullable().optional() });
 const dependency = z.object({ id, fromTaskId: id, toTaskId: id, type: z.string() });
 const dependencyGraphEntry = z.object({
   id,
@@ -43,7 +48,7 @@ const taskGitRef = z.object({
   createdAt: timestamp,
 });
 
-function read<T>(schema: z.ZodType<T, z.ZodTypeDef, unknown>, value: unknown, label: string): T {
+function read<S extends z.ZodType>(schema: S, value: unknown, label: string): z.output<S> {
   const parsed = schema.safeParse(value);
   if (!parsed.success) throw new Error(`${label} response is unavailable: invalid response shape`);
   return parsed.data;
