@@ -51,7 +51,10 @@ jobs:
       - name: Test session and Kanban continuity in Chromium
         env:
           CHROME_PATH: /opt/arcanada-browsers/cft-156.0.8078.4/chrome-linux64/chrome
-        run: timeout --signal=TERM --kill-after=15s 120s node apps/web/e2e/session-kanban/run.mjs
+          COREPACK_HOME: ${{ steps.allocate-corepack.outputs.directory }}
+        run: |
+          corepack pnpm --filter @muneral/types build
+          timeout --signal=TERM --kill-after=15s 120s node apps/web/e2e/session-kanban/run.mjs
 
       - name: Allocate fresh candidate-bound output and private roots
         id: allocate-output
