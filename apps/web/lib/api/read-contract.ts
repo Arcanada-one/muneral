@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { TASK_STATUSES, type TaskStatus } from '@muneral/types';
 
 // Persisted UUIDs use the hyphenated hex form, including IDs without RFC variant bits.
-const id = z.guid();
+const id = z.string().regex(/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i);
 const timestamp = z.iso.datetime({ offset: true });
 const task = z.object({
   id, projectId: id, title: z.string(), status: z.custom<TaskStatus>((value) => TASK_STATUSES.includes(value as TaskStatus)),
