@@ -83,6 +83,16 @@ describe('token store', () => {
     expect(refresh).not.toHaveBeenCalled();
   });
 
+  it('uses the new access token until expiry when no refresh token is returned', async () => {
+    const store = new TokenStore();
+    const now = 1_000;
+    const id = store.create(login(now + 1_000), now);
+    const refresh = vi.fn(async () => ({ accessToken: 'a2', expiresInSeconds: 300 }));
+    expect(await store.access(id, refresh, () => now)).toEqual({ status: 'ok', accessToken: 'a2' });
+    expect(await store.access(id, refresh, () => now + 300_000)).toEqual({ status: 'expired' });
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
   it('forgets idle logins and keeps a bounded number', async () => {
     const store = new TokenStore(2);
     const idle = store.create(login(Date.now() + 1e9));

@@ -135,7 +135,7 @@ export interface RefreshedTokens {
   expiresInSeconds: number;
 }
 
-/** Auth refused the grant: the login is over. Any other failure is treated as temporary. */
+/** The issuer explicitly refused the refresh grant. */
 export class RefreshRefused extends Error {
   constructor() {
     super('The refresh grant was refused');

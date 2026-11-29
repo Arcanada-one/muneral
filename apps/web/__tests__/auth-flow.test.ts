@@ -272,19 +272,16 @@ describe('server-side refresh', () => {
     expect(grants()).toHaveLength(1);
   });
 
-  it.each(['network', 'server_error'] as const)('keeps the login through a %s failure', async (failure) => {
+  it.each(['network', 'server_error', 'incomplete'] as const)('ends the login after a %s refresh response', async (failure) => {
     const browser = await dueForRefresh();
     fake.refreshBehaviour = failure;
-    // The current token is still valid for 30 s, so it stays in use.
-    expect((await browser.session())!.accessToken).toBe('fake-access-1');
-    vi.setSystemTime(Date.now() + 40_000);
-    try {
-      expect(await browser.session()).toMatchObject({ error: 'TemporarilyUnavailable' });
-      fake.refreshBehaviour = 'ok';
-      expect((await browser.session())!.accessToken).toBe('fake-access-2');
-    } finally {
-      vi.useRealTimers();
-    }
+    const session = await browser.session();
+    fake.refreshBehaviour = 'ok';
+    const nextSession = await browser.session();
+    expect(grants()).toHaveLength(1);
+    expect(session).toMatchObject({ error: 'SessionExpired' });
+    expect(session).not.toHaveProperty('accessToken');
+    expect(nextSession).toMatchObject({ error: 'SessionExpired' });
   });
 });
 

@@ -8,7 +8,7 @@
  *
  * Limits: one web process only; a restart signs every user out (fail closed).
  */
-import { RefreshRefused, type RefreshedTokens } from './auth-arcana';
+import type { RefreshedTokens } from './auth-arcana';
 
 export interface Login {
   accessToken: string;
@@ -73,7 +73,7 @@ export class TokenStore {
       });
       await entry.refreshing;
     }
-    // Logout or a refused grant may have removed the login while we waited.
+    // Logout or a failed refresh may have removed the login while we waited.
     if (this.logins.get(id) !== entry) return { status: 'expired' };
     if (entry.expiresAt > clock()) return { status: 'ok', accessToken: entry.accessToken };
     if (!entry.refreshToken) {
@@ -93,14 +93,13 @@ export class TokenStore {
     try {
       const tokens = await refresh(refreshToken);
       entry.accessToken = tokens.accessToken;
-      entry.refreshToken = tokens.refreshToken ?? refreshToken;
+      entry.refreshToken = tokens.refreshToken;
       entry.idToken = tokens.idToken ?? entry.idToken;
       entry.expiresAt = clock() + tokens.expiresInSeconds * 1000;
-    } catch (error) {
-      if (error instanceof RefreshRefused) {
-        if (this.logins.get(id) === entry) this.logins.delete(id);
-      }
-      // Anything else is temporary; the next call tries again.
+    } catch {
+      // A failed response does not tell us whether the issuer rotated the grant.
+      // End the login instead of attempting another refresh without a replacement.
+      if (this.logins.get(id) === entry) this.logins.delete(id);
     }
   }
 

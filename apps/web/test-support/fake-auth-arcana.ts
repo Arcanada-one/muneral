@@ -60,7 +60,7 @@ export class FakeAuth {
   discovery: { status?: number; patch?: Record<string, unknown> } = {};
   jwks: { status?: number; keys?: object[]; unreachable?: boolean } = {};
   accessLifetime = 300;
-  refreshBehaviour: 'ok' | 'invalid_grant' | 'network' | 'server_error' = 'ok';
+  refreshBehaviour: 'ok' | 'invalid_grant' | 'network' | 'server_error' | 'incomplete' = 'ok';
   refreshGate: Promise<void> | undefined;
   /** Refresh tokens already spent: presenting one again is reuse. */
   readonly spent = new Set<string>();
@@ -142,6 +142,7 @@ export class FakeAuth {
     }
     if (this.refreshBehaviour === 'invalid_grant') return json({ error: 'invalid_grant' }, 400);
     this.spent.add(presented);
+    if (this.refreshBehaviour === 'incomplete') return json({});
     return json(this.tokens(this.refreshIdToken));
   };
 }
