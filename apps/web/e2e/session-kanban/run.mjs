@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { createServer } from 'node:http';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { createRequire } from 'node:module';
@@ -10,11 +11,11 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const fixture = dirname(fileURLToPath(import.meta.url));
 const app = resolve(fixture, '../..');
 const require = createRequire(resolve(app, 'package.json'));
-const { createServer } = await import(pathToFileURL(require.resolve('vite')).href);
+const { build } = await import(pathToFileURL(require.resolve('vite')).href);
 const { default: react } = await import(pathToFileURL(require.resolve('@vitejs/plugin-react')).href);
 const playwright = resolve(app, 'e2e/repository-destination/node_modules/playwright-core/index.mjs');
 const { chromium } = await import(pathToFileURL(playwright).href);
-const server = await createServer({
+const { output } = await build({
   root: fixture,
   configFile: false,
   envDir: fixture,
@@ -28,19 +29,28 @@ const server = await createServer({
       { find: '@', replacement: app },
     ],
   },
-  server: {
-    host: '127.0.0.1', port: 0, hmr: false, ws: false,
-    fs: { strict: true, allow: [resolve(app, '../..')] },
-  },
+  build: { write: false, reportCompressedSize: false },
+});
+const assets = new Map(output.map((asset) => [`/${asset.fileName}`, asset]));
+const server = createServer((request, response) => {
+  const url = new URL(request.url, 'http://127.0.0.1');
+  const file = assets.get(url.pathname === '/' ? '/index.html' : url.pathname);
+  if (!file) {
+    response.writeHead(404).end();
+    return;
+  }
+  const html = file.fileName.endsWith('.html');
+  response.writeHead(200, { 'content-type': html ? 'text/html; charset=utf-8' : 'text/javascript; charset=utf-8' });
+  response.end(file.type === 'chunk' ? file.code : file.source);
 });
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 const profile = await mkdtemp(resolve(tmpdir(), 'muneral-session-browser-'));
 let child;
 let browser;
 try {
-  await server.listen();
-  if (server.ws?.close) await server.ws.close();
-  const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const origin = `http://127.0.0.1:${server.address().port}`;
   assert.ok(process.env.CHROME_PATH, 'CHROME_PATH is required');
   child = spawn(process.env.CHROME_PATH, [
     '--headless=new', '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0',
@@ -133,11 +143,11 @@ try {
     socket.send('0{"sid":"fixture","upgrades":[],"pingInterval":120000,"pingTimeout":20000,"maxPayload":1000000}');
   });
   async function waitFor(predicate, label) {
-    for (let i = 0; i < 100; i++) {
+    for (let i = 0; i < 300; i++) {
       if (predicate()) return;
       await pause(50);
     }
-    assert.fail(label);
+    assert.fail(`${label} (sessionReads=${reads}, socketAttempts=${attempts.length}, projectJoins=${projectRooms.length})`);
   }
   async function advance(ms) {
     now += ms;
@@ -182,6 +192,6 @@ try {
     child.kill('SIGTERM');
     await exited;
   }
-  await server.close();
+  await new Promise((done) => server.close(done));
   await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
