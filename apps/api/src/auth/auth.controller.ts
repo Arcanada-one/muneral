@@ -13,6 +13,8 @@ import type { Request } from 'express';
 import { AuthService } from './auth.service.js';
 import { GithubOAuthGuard } from './guards/github-oauth.guard.js';
 import { TelegramLoginDto } from './dto/telegram-login.dto.js';
+import { GithubExchangeDto, RefreshTokenDto } from './dto/token-exchange.dto.js';
+import { verifyGithubToken } from './github-token.js';
 import { User } from '@prisma/client';
 import { Throttle } from '@nestjs/throttler';
 
@@ -21,7 +23,7 @@ import { Throttle } from '@nestjs/throttler';
  * All auth endpoints are rate-limited to 5 req/min.
  */
 @Controller('auth')
-@Throttle({ default: { limit: 5, ttl: 60000 } })
+@Throttle({ global: { limit: 5, ttl: 60000 } })
 export class AuthController {
   constructor(private readonly authService: AuthService) {}
 
@@ -39,11 +41,21 @@ export class AuthController {
     access_token: string;
     refresh_token: string;
   } {
-    const user = req.user;
-    return {
-      access_token: this.authService.signAccess(user.id),
-      refresh_token: this.authService.signRefresh(user.id),
-    };
+    return this.issueTokens(req.user.id);
+  }
+
+  @Post('github')
+  @HttpCode(HttpStatus.OK)
+  async githubExchange(@Body() dto: GithubExchangeDto) {
+    const profile = await verifyGithubToken(dto.access_token);
+    const user = await this.authService.findOrCreateGithubUser(profile);
+    return this.issueTokens(user.id);
+  }
+
+  @Post('refresh')
+  @HttpCode(HttpStatus.OK)
+  async refresh(@Body() dto: RefreshTokenDto): Promise<{ access_token: string }> {
+    return { access_token: await this.authService.refreshAccess(dto.refresh_token) };
   }
 
   /** Telegram Login Widget — verify HMAC and issue JWT pair */
@@ -61,6 +73,13 @@ export class AuthController {
     return {
       access_token: this.authService.signAccess(user.id),
       refresh_token: this.authService.signRefresh(user.id),
+    };
+  }
+
+  private issueTokens(userId: string) {
+    return {
+      access_token: this.authService.signAccess(userId),
+      refresh_token: this.authService.signRefresh(userId),
     };
   }
 }
