@@ -91,7 +91,7 @@ export async function verifyArcanaAccessToken(
   if (typeof sub !== 'string' || sub === clientId || !UUID.test(sub)) {
     throw new ArcanaTokenRejected('sub');
   }
-  if (typeof exp !== 'number') throw new ArcanaTokenRejected('exp');
+  if (typeof exp !== 'number' || !Number.isFinite(exp)) throw new ArcanaTokenRejected('exp');
 
   return { sub: sub.toLowerCase(), expiresAt: exp };
 }
