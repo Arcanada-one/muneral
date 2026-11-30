@@ -197,11 +197,9 @@ export class TasksService {
           },
         });
 
-        // Save tags
-        if (dto.tags?.length) {
-          await tx.taskTag.createMany({
-            data: dto.tags.map((tag) => ({ taskId: created.id, tag })),
-          });
+        const tagRows = Array.from(dto.tags ?? [], (tag) => ({ taskId: created.id, tag }));
+        if (tagRows.length) {
+          await tx.taskTag.createMany({ data: tagRows });
         }
 
         // Recompute field state using resolved entity (not DTO — defaults applied above)

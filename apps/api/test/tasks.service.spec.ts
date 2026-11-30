@@ -139,6 +139,7 @@ describe('TasksService', () => {
       });
 
       expect(prisma.task.create).toHaveBeenCalled();
+      expect(prisma.taskTag.createMany).not.toHaveBeenCalled();
       // Activity logged via tx.activityLog.create
       expect(prisma.activityLog.create).toHaveBeenCalledWith(
         expect.objectContaining({ data: expect.objectContaining({ action: 'task:created' }) }),
@@ -150,6 +151,34 @@ describe('TasksService', () => {
       );
       void result;
       expect(executionRecorder.onStatusTransition).not.toHaveBeenCalled();
+    });
+
+    it('does not insert any tag rows for an empty tag list', async () => {
+      prisma.project.findUnique.mockResolvedValue(MOCK_PROJECT);
+      prisma.task.create.mockResolvedValue({ ...MOCK_TASK, id: 'task-new' });
+
+      await service.create(humanActor, { projectId: 'proj-1', title: 'Test task', tags: [] });
+
+      expect(prisma.taskTag.createMany).not.toHaveBeenCalled();
+    });
+
+    it('passes tag rows to the transaction in input order, including duplicates', async () => {
+      prisma.project.findUnique.mockResolvedValue(MOCK_PROJECT);
+      prisma.task.create.mockResolvedValue({ ...MOCK_TASK, id: 'task-new' });
+
+      await service.create(humanActor, {
+        projectId: 'proj-1',
+        title: 'Test task',
+        tags: ['second', 'first', 'second'],
+      });
+
+      expect(prisma.taskTag.createMany).toHaveBeenCalledWith({
+        data: [
+          { taskId: 'task-new', tag: 'second' },
+          { taskId: 'task-new', tag: 'first' },
+          { taskId: 'task-new', tag: 'second' },
+        ],
+      });
     });
 
     it('records an execution attempt when the task is created directly in_progress', async () => {
