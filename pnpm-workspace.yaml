@@ -41,6 +41,7 @@ minimumReleaseAgeExclude:
   - esbuild@0.28.1
 
 overrides:
+  seroval: 1.6.11
   # Per major line: minimatch@3 wants the CJS 1.x shape, and collapsing it into
   # 5.x breaks it with `expand is not a function` — measured, not feared.
   'brace-expansion@^1.0.0': ^1.1.18
