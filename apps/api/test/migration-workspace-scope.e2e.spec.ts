@@ -428,6 +428,33 @@ describe('Migration routes are scoped to the caller workspace (e2e, MUN-0053)', 
         .expect(200);
       expect(own.body.identity.id).toBe(a.identityId);
     });
+
+    it('reports the first target outside the workspace and leaves the decision unchanged', async () => {
+      const home = await homeItem();
+      const foreignBatch = await openBatch(foreignKey, foreignProject);
+      const foreign = await importItem(
+        foreignKey, foreignBatch, `m53-foreign/${run}`, 'M53-TARGET',
+      ).expect(201);
+      const foreignTarget = foreign.body.identity.id as string;
+
+      const refused = await http()
+        .post(`/migration/identities/${home.identityId}/decisions`)
+        .set('Authorization', bearer(importerKey))
+        .send({
+          kind: 'split',
+          targets: [foreignTarget, uuidv4()],
+          basis: 'scope check',
+          expectedMappingRevision: 0,
+        })
+        .expect(404);
+
+      expect(refused.body).toMatchObject({ code: 'IDENTITY_NOT_FOUND', identityId: foreignTarget });
+      expect(await prisma.identityMapping.count({ where: { fromIdentityId: home.identityId } })).toBe(0);
+      expect(
+        (await prisma.legacyIdentity.findUniqueOrThrow({ where: { id: home.identityId } }))
+          .mappingRevision,
+      ).toBe(0);
+    });
   });
 
   describe('identity decisions — the subject is scoped on its own', () => {

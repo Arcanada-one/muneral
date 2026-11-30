@@ -360,7 +360,7 @@ describe('Migration import surface — PostgreSQL proofs', () => {
       expect(await prisma.task.count({ where: { title: 'A completely different title' } })).toBe(0);
     });
 
-    it('records a split with a full reverse mapping', async () => {
+    it('records one split mapping per target with a full reverse mapping', async () => {
       const batchId = await openBatch();
       const subject = (
         await service.createWorkItem(importRequest(batchId), AGENT)
@@ -379,7 +379,7 @@ describe('Migration import surface — PostgreSQL proofs', () => {
         subject.id,
         {
           kind: 'split',
-          targets,
+          targets: [...targets, targets[0]],
           basis: 'The 2019 card covered two independent deliverables.',
           expectedMappingRevision: 0,
         },
@@ -1278,10 +1278,35 @@ describe('Migration import surface — PostgreSQL proofs', () => {
       await expect(
         service.decide(
           subject.id,
-          { kind: 'same', targets: [subject.id], basis: 'self', expectedMappingRevision: 0 },
+          { kind: 'same', targets: [randomUUID(), subject.id], basis: 'self', expectedMappingRevision: 0 },
           AGENT,
         ),
       ).rejects.toMatchObject({ response: { code: 'INVALID_IDENTITY_DECISION' } });
+      expect(
+        (await prisma.legacyIdentity.findUnique({ where: { id: subject.id } })).mappingRevision,
+      ).toBe(0);
+    });
+
+    it('reports the first missing target in input order without recording a decision', async () => {
+      const batchId = await openBatch();
+      const subject = (
+        await service.createWorkItem(importRequest(batchId), AGENT)
+      ).body.identity as { id: string };
+      const firstMissing = randomUUID();
+
+      await expect(
+        service.decide(
+          subject.id,
+          {
+            kind: 'split',
+            targets: [firstMissing, randomUUID(), firstMissing],
+            basis: 'missing targets',
+            expectedMappingRevision: 0,
+          },
+          AGENT,
+        ),
+      ).rejects.toMatchObject({ response: { code: 'IDENTITY_NOT_FOUND', identityId: firstMissing } });
+      expect(await prisma.identityMapping.count({ where: { fromIdentityId: subject.id } })).toBe(0);
       expect(
         (await prisma.legacyIdentity.findUnique({ where: { id: subject.id } })).mappingRevision,
       ).toBe(0);

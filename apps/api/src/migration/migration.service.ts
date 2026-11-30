@@ -696,7 +696,8 @@ export class MigrationService {
     if (subject.mappingRevision !== dto.expectedMappingRevision) {
       throw mappingRevisionStale(identityId, subject.mappingRevision);
     }
-    if (dto.targets.includes(identityId)) {
+    const uniqueTargets = new Set(dto.targets);
+    if (uniqueTargets.has(identityId)) {
       throw invalidIdentityDecision('an identity cannot be a target of its own decision');
     }
 
@@ -705,7 +706,8 @@ export class MigrationService {
       select: { id: true },
     });
     const found = new Set(targets.map((t) => t.id));
-    const missing = dto.targets.find((t) => !found.has(t));
+    const orderedTargets = Array.from(uniqueTargets);
+    const missing = orderedTargets.find((t) => !found.has(t));
     if (missing) throw identityNotFound(missing);
 
     const nextRevision = dto.expectedMappingRevision + 1;
@@ -731,7 +733,7 @@ export class MigrationService {
       }
 
       await tx.identityMapping.createMany({
-        data: [...new Set(dto.targets)].map((target) => ({
+        data: orderedTargets.map((target) => ({
           // merge: the targets fold INTO the subject, so the subject is `to`.
           fromIdentityId: dto.kind === 'merge' ? target : identityId,
           toIdentityId: dto.kind === 'merge' ? identityId : target,

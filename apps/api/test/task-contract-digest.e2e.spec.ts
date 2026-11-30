@@ -146,6 +146,19 @@ describe('Task contract digest (A2-267, e2e)', () => {
     expect(row?.contractDigest).toBeNull();
   });
 
+  it('accepts null tags on create without storing any tag rows', async () => {
+    const res = await createWithKey({ tags: null }).expect(201);
+
+    expect(await prisma.taskTag.count({ where: { taskId: res.body.id } })).toBe(0);
+  });
+
+  it('rolls back task creation when the tag rows violate the unique constraint', async () => {
+    await createWithKey({ tags: ['duplicate', 'duplicate'] }).expect(500);
+
+    expect(await prisma.task.count({ where: { projectId } })).toBe(0);
+    expect(await prisma.activityLog.count({ where: { workspaceId, action: 'task:created' } })).toBe(0);
+  });
+
   it.each([
     ['uppercase hex', `sha256:${'A1'.repeat(32)}`],
     ['63 hex digits', `sha256:${'a'.repeat(63)}`],
