@@ -212,4 +212,55 @@ describe('arcanaKeySourceFromEnv — the switch', () => {
   it('takes the key URL from the code, whatever else the environment says', () => {
     expect(ARCANA_JWKS_URL).toBe('https://auth.arcanada.ai/.well-known/jwks.json');
   });
+
+  it.each(['status', 'transport', 'malformed'])('backs off after a %s failure and retries', async (failure) => {
+    const issuer = await createIssuer();
+    const token = await mintAccessToken(issuer);
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.now());
+    const fetch = jest.spyOn(globalThis, 'fetch');
+    if (failure === 'transport') {
+      fetch.mockRejectedValueOnce(new TypeError('unreachable'));
+    } else {
+      fetch.mockResolvedValueOnce(failure === 'status' ? new Response(null, { status: 503 }) : Response.json({}));
+    }
+    fetch.mockResolvedValueOnce(Response.json({ keys: [issuer.publicJwk] }));
+    try {
+      const keys = arcanaKeySourceFromEnv({ AUTH_ARCANA_ENABLED: 'true' }, logger())!;
+      await expect(verifyArcanaAccessToken(token, keys)).rejects.toBeInstanceOf(ArcanaKeysUnavailable);
+      clock.mockReturnValue(Date.now() + 29_999);
+      await expect(verifyArcanaAccessToken(token, keys)).rejects.toBeInstanceOf(ArcanaKeysUnavailable);
+      expect(fetch).toHaveBeenCalledTimes(1);
+      clock.mockReturnValue(Date.now() + 1);
+      await expect(verifyArcanaAccessToken(token, keys)).resolves.toMatchObject({ sub: ARCANA_USER_ID });
+      expect(fetch).toHaveBeenCalledTimes(2);
+      expect(fetch).toHaveBeenLastCalledWith(ARCANA_JWKS_URL, expect.objectContaining({ redirect: 'error' }));
+    } finally {
+      clock.mockRestore();
+      fetch.mockRestore();
+    }
+  });
+
+  it('uses a fresh cached key during failed refresh cooldown and refuses an expired cache', async () => {
+    const issuer = await createIssuer();
+    const token = await mintAccessToken(issuer, { claims: { exp: now() + 1200 } });
+    const unknown = await mintAccessToken(issuer, { header: { kid: 'unknown' } });
+    const start = Date.now();
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(start);
+    const fetch = jest.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(Response.json({ keys: [issuer.publicJwk] }))
+      .mockImplementation(async () => new Response(null, { status: 503 }));
+    try {
+      const keys = arcanaKeySourceFromEnv({ AUTH_ARCANA_ENABLED: 'true' }, logger())!;
+      await expect(verifyArcanaAccessToken(token, keys)).resolves.toMatchObject({ sub: ARCANA_USER_ID });
+      clock.mockReturnValue(start + 590_000);
+      await expect(verifyArcanaAccessToken(unknown, keys)).rejects.toBeInstanceOf(ArcanaKeysUnavailable);
+      await expect(verifyArcanaAccessToken(token, keys)).resolves.toMatchObject({ sub: ARCANA_USER_ID });
+      clock.mockReturnValue(start + 600_000);
+      await expect(verifyArcanaAccessToken(token, keys)).rejects.toBeInstanceOf(ArcanaKeysUnavailable);
+      expect(fetch).toHaveBeenCalledTimes(2);
+    } finally {
+      clock.mockRestore();
+      fetch.mockRestore();
+    }
+  });
 });

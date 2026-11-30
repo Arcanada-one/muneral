@@ -57,18 +57,19 @@ user and no link in this path.
 ## Signing keys
 
 Keys are fetched on the first Auth Arcana token, never at boot, and cached for 10 minutes. An
-unknown `kid` causes at most one refetch per 30 seconds after a successful fetch. While the endpoint
-fails, tokens signed with a cached key keep working until the 10-minute cache ends; after that Auth
-Arcana tokens get 503 until the endpoint answers again. Legacy tokens and API keys do not depend on
-it.
+unknown `kid` causes at most one refetch per 30 seconds after a successful fetch. A failed refresh
+also starts a 30-second retry interval. Tokens signed with a cached key keep working until the
+10-minute cache ends. During an outage, Auth Arcana tokens that need a network refresh get 503.
+Legacy tokens and API keys do not depend on the key endpoint.
 
 A token revoked at Auth Arcana stays acceptable until its `exp`: the API checks it offline.
 
 ## WebSocket lifetime
 
-The gateway disconnects a socket when its token expires. This applies to legacy tokens too. A
-socket.io client does not reconnect by itself after the server disconnects it: the client has to
-connect again with a fresh token.
+When the switch is on, both socket authentication paths require an expiration time and disconnect
+at expiry. The client must connect again with a fresh token. With the switch off, legacy connections
+retain their existing lifetime. Web rollout requires verifying the `/kanban` namespace, the proxy
+path and bounded reconnects with fresh tokens on the deployed client.
 
 ## Legacy-use counter
 

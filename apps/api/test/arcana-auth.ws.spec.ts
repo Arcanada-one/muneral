@@ -226,4 +226,27 @@ describe('KanbanGateway with the composite verifier', () => {
     expect(record.mock.calls).toEqual([['ws']]);
     sockets.forEach((socket) => gateway.handleDisconnect(socket as never));
   });
+
+  it('preserves the legacy socket lifetime while the new mode is disabled', async () => {
+    fakeClock();
+    const mode = jest.spyOn(moduleRef.get(ArcanaAuthService), 'enabled', 'get').mockReturnValue(false);
+    try {
+      const socket = fakeSocket(legacyToken(10));
+      await gateway.handleConnection(socket as never);
+      jest.advanceTimersByTime(11_000);
+      expect(socket.data['userId']).toBe(LOCAL_USER_ID);
+      expect(socket.disconnect).not.toHaveBeenCalled();
+    } finally {
+      mode.mockRestore();
+    }
+  });
+
+  it('refuses a legacy token with no expiry in the enabled socket mode', async () => {
+    const socket = fakeSocket(jwtService.sign({ sub: LOCAL_USER_ID, type: 'access' }));
+
+    await gateway.handleConnection(socket as never);
+
+    expect(socket.disconnect).toHaveBeenCalledWith(true);
+    expect(userLookup).not.toHaveBeenCalled();
+  });
 });

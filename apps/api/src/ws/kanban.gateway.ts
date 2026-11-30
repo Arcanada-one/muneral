@@ -32,7 +32,7 @@ const MAX_TIMER_DELAY_MS = 2 ** 31 - 1;
  * Auth: validate JWT from socket.handshake.auth.token on connect; the token's user
  * must exist (AuthService.validateJwtPayload, as in the HTTP JWT strategy). Verifier
  * choice is the same as for HTTP (ArcanaAuthService.routes). The socket is disconnected
- * when its token expires; the client must reconnect with a fresh token.
+ * when its token expires in the Auth Arcana rollout mode; the client must reconnect with a fresh token.
  * Rooms: project:{projectId} — clients subscribe per-project.
  *
  * KCLIVE-10 AC4: join:project requires current workspace membership of the
@@ -104,6 +104,13 @@ export class KanbanGateway
         return;
       }
 
+      const enforceExpiry = this.arcanaAuth?.enabled;
+      const expiry = enforceExpiry ? payload.exp : undefined;
+      if (enforceExpiry && !Number.isFinite(expiry)) {
+        socket.disconnect(true);
+        return;
+      }
+
       const user = await this.authService.validateJwtPayload(payload);
       if (!user) {
         socket.disconnect(true);
@@ -113,7 +120,7 @@ export class KanbanGateway
       // Attach userId to socket data for room management
       socket.data['userId'] = payload.sub;
       this.legacyAuthCounter?.record('ws');
-      if (typeof payload.exp === 'number') this.disconnectAt(socket, payload.exp);
+      if (expiry !== undefined) this.disconnectAt(socket, expiry);
     } catch {
       socket.disconnect(true);
     }

@@ -39,12 +39,16 @@ export class ArcanaAuthService {
     @Inject(ARCANA_KEY_SOURCE) private readonly keys: JWTVerifyGetKey | null,
   ) {}
 
+  get enabled(): boolean {
+    return this.keys !== null;
+  }
+
   /**
    * Whether this token belongs to the Auth Arcana verifier. When it does, the legacy verifier
    * never sees it; when it does not, this verifier never does. A failure in one is final.
    */
   routes(token: string): boolean {
-    return this.keys !== null && unverifiedAlgorithm(token) === ARCANA_ALGORITHM;
+    return this.enabled && unverifiedAlgorithm(token) === ARCANA_ALGORITHM;
   }
 
   async authenticate(token: string): Promise<ArcanaPrincipal> {
