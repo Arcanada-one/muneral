@@ -22,7 +22,7 @@
   },
   "binding": {
     "algorithm": "sha256",
-    "aggregateSha256": "e42d83a831541bb1c70d449ed2f00c55f4c4c804ee1b9f600b50f4888385e0c9",
+    "aggregateSha256": "d0dbcea24de8bd116ef8ad1a4c2f09112748fa989e66a56f3b590ab796a2676b",
     "files": [
       {
         "path": ".npmrc",
@@ -30,7 +30,7 @@
       },
       {
         "path": "apps/api/package.json",
-        "sha256": "0726ca5f358349e2016e8c3da72ee485669417c6f38fe8cdf8f3528c80c3dad4"
+        "sha256": "63754c2cc43b3d637c594797a40f5ebbcad2df48f05f5e6585f0766e40eb6238"
       },
       {
         "path": "apps/api/src/assembly/assembly.canonical.ts",
@@ -294,7 +294,7 @@
       },
       {
         "path": "pnpm-lock.yaml",
-        "sha256": "5592dd3eb522a8dd13afe719b207040b7445ed1a2dd2a495436ed43ed858f45d"
+        "sha256": "eddbbde3496b7e83a1f87bad5301056201c5fb1faa6a5abb1105303cafa66324"
       },
       {
         "path": "pnpm-workspace.yaml",
@@ -374,8 +374,8 @@
       "pnpm-lock.yaml",
       "pnpm-workspace.yaml"
     ],
-    "trackedTreeWithoutEvidence": "2eb0a4b0ac02a6af711acbc25a75f69d5479c367",
-    "trackedSnapshotDiffSha256": "54892975a32e5564899823bfcb2b161b6aa12fb5af455227568ce1829feb2b96"
+    "trackedTreeWithoutEvidence": "eb83fafb6848754a3d0c99aa6ce3a1960f1039e3",
+    "trackedSnapshotDiffSha256": "499319cc93dc123190fc06ec6c0713e1d69242c7e61698668b4f7e94ea165917"
   },
   "baseline": {
     "outcome": "SURVIVED",

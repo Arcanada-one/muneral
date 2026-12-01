@@ -58,7 +58,8 @@ class GitHubAPI:
             },
         )
     def get(self, path: str) -> Any:
-        with urllib.request.urlopen(self.request(path), timeout=12) as response:
+        opener = urllib.request.build_opener(NoRedirect)
+        with opener.open(self.request(path), timeout=12) as response:
             return json.load(response)
 
     def get_job_log(self, job_id: int) -> bytes:

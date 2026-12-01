@@ -181,6 +181,25 @@ class CandidateReceiptTests(unittest.TestCase):
                 "reuse=false", "reason=proof lookup failed: RuntimeError",
             ])
 
+    def test_metadata_request_refuses_a_cross_origin_redirect(self):
+        redirect = HTTPError(
+            "https://api.github.com", 302, "Found", {"Location": "https://redirect.invalid/"}, io.BytesIO(),
+        )
+        opener = Mock()
+        opener.open.side_effect = redirect
+        api = tested_tree_module.GitHubAPI(REPOSITORY, "fixture-only")
+        with (
+            patch.object(tested_tree_module.urllib.request, "build_opener", return_value=opener) as factory,
+            patch.object(tested_tree_module.urllib.request, "urlopen", side_effect=AssertionError("unqualified opener")),
+        ):
+            with self.assertRaises(HTTPError):
+                api.get("commits/pinned")
+        factory.assert_called_once_with(tested_tree_module.NoRedirect)
+        opener.open.assert_called_once()
+        request = opener.open.call_args.args[0]
+        self.assertTrue(request.full_url.startswith("https://api.github.com/"))
+        self.assertEqual(request.get_header("Authorization"), "Bearer fixture-only")
+
     def test_log_download_does_not_forward_authenticated_request(self):
         location = "https://download.example.invalid/log"
         redirect = HTTPError("https://api.github.com", 302, "Found", {"Location": location}, io.BytesIO())
