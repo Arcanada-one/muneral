@@ -1,6 +1,6 @@
 {
   "formatVersion": "assembly-mutation-evidence-v4",
-  "generatedAt": "2026-11-29T17:01:26.604Z",
+  "generatedAt": "2026-12-03T17:14:09.322Z",
   "invocation": {
     "cwd": ".",
     "argv": [
@@ -22,7 +22,7 @@
   },
   "binding": {
     "algorithm": "sha256",
-    "aggregateSha256": "dac55c559f5a3801c1fbb98ecad7f93399efde42cb253fc6479fb1fb6f6836bf",
+    "aggregateSha256": "93f6c7200ec25c76605a93f659beb10b13aacf5c32636435f520fb69a9191412",
     "files": [
       {
         "path": ".npmrc",
@@ -294,11 +294,11 @@
       },
       {
         "path": "pnpm-lock.yaml",
-        "sha256": "28d01e7d8bd72b9464fc88ef71f7d4425ab7703ba07005eb27506e4ff4ef0549"
+        "sha256": "68de061f048f03f73ba86580ed1bc4f2ea00370f7b9c1dea71c9bf0a567d2e10"
       },
       {
         "path": "pnpm-workspace.yaml",
-        "sha256": "3890ff7937dd31540b9137a15cdb1984db0dc5bceb8e032c094ae3247f9d091d"
+        "sha256": "6e2353723f36a8a4b83e5141a53420b9f61c0ac13805f928b9a874f60a756d7b"
       }
     ]
   },
@@ -374,8 +374,8 @@
       "pnpm-lock.yaml",
       "pnpm-workspace.yaml"
     ],
-    "trackedTreeWithoutEvidence": "a9ae6130fa76c95a9c3dcb0b195dfd484d552ac3",
-    "trackedSnapshotDiffSha256": "49bafe1fac4bd1d890eb5e6ad0f293559cca7172179b480a6d0b35d6fc0a27a0"
+    "trackedTreeWithoutEvidence": "16c6d0b255d2cdef6b1f8a04cda9f4ab1370946c",
+    "trackedSnapshotDiffSha256": "c1a40f507d027f837395fafe43bef6cba2f563e63573cbb81e4b4a979957544a"
   },
   "baseline": {
     "outcome": "SURVIVED",
