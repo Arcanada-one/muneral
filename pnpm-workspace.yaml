@@ -46,9 +46,8 @@ overrides:
   # 5.x breaks it with `expand is not a function` — measured, not feared.
   'brace-expansion@^1.0.0': ^1.1.18
   'brace-expansion@^5.0.0': ^5.0.9
-  # GHSA-g3hv-75wg-m249, GHSA-cf2h-pxjq-68xw, GHSA-hqmv-qgp3-jx75: patch affected
-  # resolutions (11.0.8 clears all three); preserve Jest's 3.x line.
-  'minimatch@>=7.0.0 <11.0.8': 11.0.8
+  # GHSA-g3hv-75wg-m249: patch affected resolutions; preserve Jest's 3.x line.
+  'minimatch@>=7.0.0 <11.0.1': 11.0.5
   # ARCA-0209: @prisma/config 7.8.0 pins deepmerge-ts 7.1.5, which carries a high
   # advisory fixed only in 8.0.0. Version-selector key, so it applies by RESOLVED
   # version rather than by declared range.
