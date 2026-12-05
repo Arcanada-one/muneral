@@ -19,6 +19,7 @@ export interface Login {
 }
 
 interface Entry extends Login {
+  originalIdToken?: string;
   touchedAt: number;
   refreshing?: Promise<void>;
 }
@@ -41,7 +42,7 @@ export class TokenStore {
   create(login: Login, now = Date.now()): string {
     this.prune(now);
     const id = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url');
-    this.logins.set(id, { ...login, touchedAt: now });
+    this.logins.set(id, { ...login, originalIdToken: login.idToken, touchedAt: now });
     return id;
   }
 
@@ -54,7 +55,7 @@ export class TokenStore {
 
   async access(
     id: string,
-    refresh: (refreshToken: string) => Promise<RefreshedTokens>,
+    refresh: (refreshToken: string, originalIdToken?: string) => Promise<RefreshedTokens>,
     clock: () => number = Date.now,
   ): Promise<Access> {
     const entry = this.logins.get(id);
@@ -87,11 +88,11 @@ export class TokenStore {
     id: string,
     entry: Entry,
     refreshToken: string,
-    refresh: (refreshToken: string) => Promise<RefreshedTokens>,
+    refresh: (refreshToken: string, originalIdToken?: string) => Promise<RefreshedTokens>,
     clock: () => number,
   ): Promise<void> {
     try {
-      const tokens = await refresh(refreshToken);
+      const tokens = await refresh(refreshToken, entry.originalIdToken);
       entry.accessToken = tokens.accessToken;
       entry.refreshToken = tokens.refreshToken;
       entry.idToken = tokens.idToken ?? entry.idToken;
