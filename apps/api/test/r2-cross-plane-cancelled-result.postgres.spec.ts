@@ -32,6 +32,7 @@ import {
   cardDigest,
   projectionDigest,
 } from '../src/result-authority/result-authority.canonical.js';
+import { TasksService } from '../src/tasks/tasks.service.js';
 import { createDisposablePostgres } from './support/disposable-postgres.js';
 
 const nodeRequire = createRequire(import.meta.url);
@@ -84,7 +85,7 @@ describe('R2.4 cross-plane cancellation — PostgreSQL adverse characterization'
     if (prisma) await prisma.$disconnect();
   });
 
-  it('commits a late result when Task is cancelled but the execution attempt is still running', async () => {
+  it('commits a late result after TasksService cancellation when its recorder fails', async () => {
     const ownerId = randomUUID();
     const workspaceId = randomUUID();
     const projectId = randomUUID();
@@ -163,13 +164,37 @@ describe('R2.4 cross-plane cancellation — PostgreSQL adverse characterization'
       },
     });
 
-    // Reproduce the real split boundary: the Task transaction commits the
-    // cancellation, but the later best-effort recorder never closes the
-    // execution attempt.
-    await prisma.task.update({
-      where: { id: taskId },
-      data: { status: 'cancelled' },
-    });
+    const recorderCalls: string[] = [];
+    const tasks = new TasksService(
+      prisma,
+      {} as never,
+      { notify: () => undefined } as never,
+      { recompute: async () => undefined } as never,
+      {
+        onStatusTransition: async (_taskId: string, status: string) => {
+          recorderCalls.push(status);
+          return {
+            verdict: 'failed',
+            reason: 'controlled post-commit recorder failure',
+          };
+        },
+      } as never,
+    );
+
+    // Exercise the production status writer. It commits the task transaction,
+    // invokes the additive recorder afterwards, and still returns success when
+    // that recorder reports failure.
+    const cancelled = await tasks.updateStatus(
+      taskId,
+      {
+        type: 'agent',
+        id: ownerId,
+        name: 'r2-test-agent',
+      },
+      { status: 'cancelled' },
+    );
+    expect(cancelled.status).toBe('cancelled');
+    expect(recorderCalls).toEqual(['cancelled']);
 
     const taskBefore = await prisma.task.findUnique({
       where: { id: taskId },
