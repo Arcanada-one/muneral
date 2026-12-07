@@ -136,9 +136,9 @@ in the activity log.
 ## Links
 
 - [muneral.com](https://muneral.com) — Landing page
-- [Arcanada Ecosystem](https://arcanada.one) — Part of Arcanada
+- [Arcanada Ecosystem](https://arcanada.ai) — Part of Arcanada
 - [Datarim](https://datarim.club) — Related: local AI workflow framework
 
 ## License
 
-MIT — Part of the [Arcanada Ecosystem](https://arcanada.one)
+MIT — Part of the [Arcanada Ecosystem](https://arcanada.ai)

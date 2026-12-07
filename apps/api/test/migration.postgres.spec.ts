@@ -1148,7 +1148,7 @@ describe('Migration import surface — PostgreSQL proofs', () => {
         seedRef: 'kc2://seed/2026-09-05',
         k0Digest: digestOf('k0'),
         identityRevision: 0,
-        humanOwner: 'operator@arcanada.one',
+        humanOwner: 'operator@arcanada.ai',
         authorizationRefs: ['native://authorization/mun-0040'],
         stampedAt: '2026-09-05T09:00:00.000Z',
         limits: { maxWorkItems: 1419 },
@@ -1293,7 +1293,7 @@ describe('Migration import surface — PostgreSQL proofs', () => {
       const batchId = await openBatch();
       const legacyId = `BOOT2-${randomUUID().slice(0, 8)}`;
       await service.createWorkItem(importRequest(batchId, { legacyId }), AGENT);
-      const stamp = { seedRef: 'kc2://seed/late', humanOwner: 'operator@arcanada.one' };
+      const stamp = { seedRef: 'kc2://seed/late', humanOwner: 'operator@arcanada.ai' };
       const stamped = await service.createWorkItem(
         importRequest(
           batchId,
