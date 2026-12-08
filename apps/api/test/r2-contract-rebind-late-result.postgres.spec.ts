@@ -87,9 +87,7 @@ describe('R2.3 contract rebinding — PostgreSQL adverse characterization', () =
     const projectId = randomUUID();
     const taskId = randomUUID();
 
-    await prisma.user.create({
-      data: { id: ownerId, name: 'r2-contract-owner' },
-    });
+    await prisma.user.create({ data: { id: ownerId, name: 'r2-contract-owner' } });
     await prisma.workspace.create({
       data: {
         id: workspaceId,
@@ -107,11 +105,7 @@ describe('R2.3 contract rebinding — PostgreSQL adverse characterization', () =
       },
     });
     await prisma.agent.create({
-      data: {
-        id: agentId,
-        workspaceId,
-        name: 'r2-contract-agent',
-      },
+      data: { id: agentId, workspaceId, name: 'r2-contract-agent' },
     });
     await prisma.task.create({
       data: {
@@ -171,11 +165,7 @@ describe('R2.3 contract rebinding — PostgreSQL adverse characterization', () =
 
     const activity = new ActivityService(prisma);
     const contractBinding = new TaskContractBindingService(prisma, activity);
-    const actor = {
-      type: 'agent' as const,
-      id: agentId,
-      name: 'r2-contract-agent',
-    };
+    const actor = { type: 'agent' as const, id: agentId, name: 'r2-contract-agent' };
     const rebound = await contractBinding.bind(
       taskId,
       actor,
@@ -189,34 +179,25 @@ describe('R2.3 contract rebinding — PostgreSQL adverse characterization', () =
 
     expect(rebound.contractDigest).toBe(NEW_CONTRACT);
     expect(
-      await prisma.activityLog.count({
-        where: { taskId, action: CONTRACT_BINDING_ACTION },
-      }),
+      await prisma.activityLog.count({ where: { taskId, action: CONTRACT_BINDING_ACTION } }),
     ).toBe(1);
 
     const taskBefore = await prisma.task.findUniqueOrThrow({
       where: { id: taskId },
       select: { status: true, contractDigest: true },
     });
-    const stateBefore = await prisma.taskExecutionState.findUniqueOrThrow({
-      where: { taskId },
-    });
+    const stateBefore = await prisma.taskExecutionState.findUniqueOrThrow({ where: { taskId } });
     const attemptBefore = await prisma.taskExecutionAttempt.findUniqueOrThrow({
       where: { attemptId },
     });
 
-    expect(taskBefore).toEqual({
-      status: 'in_progress',
-      contractDigest: NEW_CONTRACT,
-    });
+    expect(taskBefore).toEqual({ status: 'in_progress', contractDigest: NEW_CONTRACT });
     expect(stateBefore.currentAttemptId).toBe(attemptId);
     expect(attemptBefore.status).toBe('running');
 
     const nodesBefore = await prisma.taskResultNode.count({ where: { taskId } });
     const refsBefore = await prisma.taskCommittedResultRef.count({ where: { taskId } });
-    const transitionsBefore = await prisma.taskExecutionTransition.count({
-      where: { taskId },
-    });
+    const transitionsBefore = await prisma.taskExecutionTransition.count({ where: { taskId } });
     const outboxBefore = await prisma.taskOutboxEvent.count({ where: { taskId } });
 
     const outcome = await resultAuthority.commitOwnedResult(prisma, {
@@ -249,30 +230,21 @@ describe('R2.3 contract rebinding — PostgreSQL adverse characterization', () =
       where: { id: taskId },
       select: { status: true, contractDigest: true },
     });
-    const stateAfter = await prisma.taskExecutionState.findUniqueOrThrow({
-      where: { taskId },
-    });
+    const stateAfter = await prisma.taskExecutionState.findUniqueOrThrow({ where: { taskId } });
     const attemptAfter = await prisma.taskExecutionAttempt.findUniqueOrThrow({
       where: { attemptId },
     });
 
-    expect(taskAfter).toEqual({
-      status: 'in_progress',
-      contractDigest: NEW_CONTRACT,
-    });
+    expect(taskAfter).toEqual({ status: 'in_progress', contractDigest: NEW_CONTRACT });
     expect(stateAfter.currentAttemptId).toBeNull();
     expect(attemptAfter.status).toBe('succeeded');
-    expect(await prisma.taskResultNode.count({ where: { taskId } })).toBe(
-      nodesBefore + 1,
-    );
+    expect(await prisma.taskResultNode.count({ where: { taskId } })).toBe(nodesBefore + 1);
     expect(await prisma.taskCommittedResultRef.count({ where: { taskId } })).toBe(
       refsBefore + 1,
     );
     expect(await prisma.taskExecutionTransition.count({ where: { taskId } })).toBe(
       transitionsBefore + 1,
     );
-    expect(await prisma.taskOutboxEvent.count({ where: { taskId } })).toBe(
-      outboxBefore + 1,
-    );
+    expect(await prisma.taskOutboxEvent.count({ where: { taskId } })).toBe(outboxBefore + 1);
   });
 });
