@@ -67,11 +67,7 @@ describe('R2.3 contract rebinding — PostgreSQL adverse characterization', () =
   const clock: Clock = { now: () => new Date() };
   const idSource: IdSource = { generate: () => randomUUID() };
   const authority = new ExecutionAuthorityService(clock, idSource);
-  const resultAuthority = new ResultAuthorityService(
-    clock,
-    idSource,
-    authority,
-  );
+  const resultAuthority = new ResultAuthorityService(clock, idSource, authority);
 
   beforeAll(async () => {
     const { PrismaClient } = nodeRequire('@prisma/client');
@@ -160,8 +156,6 @@ describe('R2.3 contract rebinding — PostgreSQL adverse characterization', () =
     });
     if (started instanceof Error) throw started;
 
-    // The binding is established while OLD_CONTRACT is current. The existing
-    // relation has no task-contract digest or task execution epoch column.
     await prisma.taskResultBinding.create({
       data: {
         taskId,
@@ -185,11 +179,7 @@ describe('R2.3 contract rebinding — PostgreSQL adverse characterization', () =
     const rebound = await contractBinding.bind(
       taskId,
       actor,
-      {
-        agentId,
-        kind: 'task-status',
-        workspaceId,
-      },
+      { agentId, kind: 'task-status', workspaceId },
       {
         expectedProjectId: projectId,
         expectedContractDigest: OLD_CONTRACT,
@@ -223,9 +213,7 @@ describe('R2.3 contract rebinding — PostgreSQL adverse characterization', () =
     expect(attemptBefore.status).toBe('running');
 
     const nodesBefore = await prisma.taskResultNode.count({ where: { taskId } });
-    const refsBefore = await prisma.taskCommittedResultRef.count({
-      where: { taskId },
-    });
+    const refsBefore = await prisma.taskCommittedResultRef.count({ where: { taskId } });
     const transitionsBefore = await prisma.taskExecutionTransition.count({
       where: { taskId },
     });
@@ -254,8 +242,6 @@ describe('R2.3 contract rebinding — PostgreSQL adverse characterization', () =
       correlationId: 'r2-contract-correlation',
     });
 
-    // Current adverse behaviour: contract rebinding does not revoke or
-    // supersede the already-running attempt/result binding.
     expect(outcome).not.toBeInstanceOf(Error);
     expect((outcome as CommittedResultOutcome).replayed).toBe(false);
 
@@ -279,12 +265,12 @@ describe('R2.3 contract rebinding — PostgreSQL adverse characterization', () =
     expect(await prisma.taskResultNode.count({ where: { taskId } })).toBe(
       nodesBefore + 1,
     );
-    expect(
-      await prisma.taskCommittedResultRef.count({ where: { taskId } }),
-    ).toBe(refsBefore + 1);
-    expect(
-      await prisma.taskExecutionTransition.count({ where: { taskId } }),
-    ).toBe(transitionsBefore + 1);
+    expect(await prisma.taskCommittedResultRef.count({ where: { taskId } })).toBe(
+      refsBefore + 1,
+    );
+    expect(await prisma.taskExecutionTransition.count({ where: { taskId } })).toBe(
+      transitionsBefore + 1,
+    );
     expect(await prisma.taskOutboxEvent.count({ where: { taskId } })).toBe(
       outboxBefore + 1,
     );
