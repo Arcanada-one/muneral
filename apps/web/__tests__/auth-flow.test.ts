@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Auth, skipCSRFCheck, type AuthConfig } from '@auth/core';
 import { decode } from '@auth/core/jwt';
 import { buildAuthConfig } from '@/lib/auth/config';
+import { afterLogoutUrl } from '@/lib/auth/logout';
 import { readOidcConfig, type OidcConfig } from '@/lib/auth/oidc-config';
 import { tokenStore } from '@/lib/auth/token-store';
 import { APP, CLIENT_ID, FakeAuth, ISSUER, SUBJECT, clientKeyPair } from '../test-support/fake-auth-arcana';
@@ -270,6 +271,46 @@ describe('server-side refresh', () => {
     fake.refreshBehaviour = 'ok';
     expect(await browser.session()).toMatchObject({ error: 'SessionExpired' });
     expect(grants()).toHaveLength(1);
+  });
+
+  it.each([
+    { sub: undefined },
+    { sub: 'another-subject' },
+    { iat: undefined },
+    { iat: 'invalid' },
+    { aud: [CLIENT_ID, 'another-client'] },
+    { azp: 'another-client' },
+    { nonce: 'another-nonce' },
+    { auth_time: 1 },
+  ])('retains the sign-in logout hint for an incompatible refresh claim %#', async (claims) => {
+    const browser = await dueForRefresh();
+    const cookie = await decode({ token: browser.jar.get(COOKIE)!, secret: environment.NEXTAUTH_SECRET, salt: COOKIE });
+    fake.refreshIdToken = { claims };
+    expect((await browser.session())?.accessToken).toBe('fake-access-2');
+    const idToken = tokenStore().end(cookie!.sid as string)?.idToken;
+    expect(idToken).toBeDefined();
+    const logout = new URL(await afterLogoutUrl(oidc, APP, idToken, 'en'));
+    const hint = logout.searchParams.get('id_token_hint');
+    expect(hint).toBe(idToken);
+    const payload = JSON.parse(Buffer.from(hint!.split('.')[1], 'base64url').toString());
+    expect(payload).toMatchObject({ sub: SUBJECT, aud: CLIENT_ID, nonce: fake.nonce });
+  });
+
+  it('uses the refreshed logout hint when it matches the login', async () => {
+    const browser = await dueForRefresh();
+    const cookie = await decode({ token: browser.jar.get(COOKIE)!, secret: environment.NEXTAUTH_SECRET, salt: COOKIE });
+    fake.refreshIdToken = {};
+    expect((await browser.session())?.accessToken).toBe('fake-access-2');
+    const idToken = tokenStore().end(cookie!.sid as string)?.idToken;
+    expect(idToken).toBeDefined();
+    const logout = new URL(await afterLogoutUrl(oidc, APP, idToken, 'ru'));
+    expect(logout.searchParams.get('post_logout_redirect_uri')).toBe(`${APP}/login`);
+    expect(logout.searchParams.get('ui_locales')).toBe('ru');
+    const hint = logout.searchParams.get('id_token_hint');
+    expect(hint).toBe(idToken);
+    const payload = JSON.parse(Buffer.from(hint!.split('.')[1], 'base64url').toString());
+    expect(payload.sub).toBe(SUBJECT);
+    expect(payload).not.toHaveProperty('nonce');
   });
 
   it.each(['network', 'server_error', 'incomplete'] as const)('ends the login after a %s refresh response', async (failure) => {

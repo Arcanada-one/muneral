@@ -87,7 +87,9 @@ export function buildAuthConfig(oidc: OidcConfig | null): NextAuthConfig {
         };
         const access =
           oidc && typeof token.sid === 'string'
-            ? await tokenStore().access(token.sid, (value) => refreshTokens(oidc, value))
+            ? await tokenStore().access(token.sid, (value, originalIdToken) =>
+                refreshTokens(oidc, value, originalIdToken),
+              )
             : ({ status: 'expired' } as const);
         if (access.status === 'ok') return { ...base, accessToken: access.accessToken };
         return {
