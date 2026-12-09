@@ -1,6 +1,6 @@
 {
   "formatVersion": "assembly-mutation-evidence-v4",
-  "generatedAt": "2026-12-03T17:14:09.322Z",
+  "generatedAt": "2026-12-09T19:34:44.518Z",
   "invocation": {
     "cwd": ".",
     "argv": [
@@ -22,7 +22,7 @@
   },
   "binding": {
     "algorithm": "sha256",
-    "aggregateSha256": "93f6c7200ec25c76605a93f659beb10b13aacf5c32636435f520fb69a9191412",
+    "aggregateSha256": "884021fcfab80f04cd1e5c152be751b03b84be8fb9c7831ad84819f01782edbe",
     "files": [
       {
         "path": ".npmrc",
@@ -78,15 +78,15 @@
       },
       {
         "path": "apps/api/src/execution-authority/execution-authority.reducer.ts",
-        "sha256": "5b260ef92121341653e85ec4096a35f859ca0be96337ab213fffb885da2888dc"
+        "sha256": "abea76c541a116d9f43b1263df53e9c096db6695cf56ffe1d2b80fcdabe9ab67"
       },
       {
         "path": "apps/api/src/execution-authority/execution-authority.replay.ts",
-        "sha256": "f9dc477b9366c62f0d0338c87d1763489f67740c8a5f53ff9df35d8cc4d59a60"
+        "sha256": "9034c61e5c566d31423e587339cda46d1d7b17825ebb0968f1ea69d3578182c2"
       },
       {
         "path": "apps/api/src/execution-authority/execution-authority.types.ts",
-        "sha256": "8e8258cb65668ccae76e26a4da176682fffe96a8ec16fcb0d197b16208540669"
+        "sha256": "9d6ebe845545076b0b9ed62c86cc8d2e5a978411b80356308d03e1a1fc4f500a"
       },
       {
         "path": "apps/api/test/assembly/assembly.boundary.spec.ts",
@@ -374,8 +374,8 @@
       "pnpm-lock.yaml",
       "pnpm-workspace.yaml"
     ],
-    "trackedTreeWithoutEvidence": "16c6d0b255d2cdef6b1f8a04cda9f4ab1370946c",
-    "trackedSnapshotDiffSha256": "c1a40f507d027f837395fafe43bef6cba2f563e63573cbb81e4b4a979957544a"
+    "trackedTreeWithoutEvidence": "011b8ac903cd641e260b8bdca30a95d8e6393fae",
+    "trackedSnapshotDiffSha256": "0c01b82f8dc23d27c77ccba7a85ff87dce38b6afa7ebff828bf8d0fb249d2adc"
   },
   "baseline": {
     "outcome": "SURVIVED",

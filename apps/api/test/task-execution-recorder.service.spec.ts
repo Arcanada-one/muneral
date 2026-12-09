@@ -198,6 +198,89 @@ describe('TaskExecutionRecorderService', () => {
       });
       expect(authority.executeCommand).not.toHaveBeenCalled();
     });
+
+    it('scopes retry idempotency keys to the episode so a reopened episode does not collide with a prior episode', async () => {
+      const prismaWithTask = {
+        ...makePrisma(),
+        task: { findUnique: jest.fn() },
+      };
+      const scopedRecorder = new TaskExecutionRecorderService(
+        prismaWithTask as never,
+        authority as unknown as ExecutionAuthorityService,
+      );
+
+      // Episode 1: executionEpoch = 1, retryCount = 0 -> first retry
+      prismaWithTask.task.findUnique.mockResolvedValueOnce({ executionEpoch: 1 });
+      prismaWithTask.taskExecutionState.findUnique.mockResolvedValueOnce({
+        taskId: 'task-1',
+        aggregateVersion: 3n,
+        currentAttemptId: 'att-ep1-1',
+        retryCount: 0n,
+        retryEligibleAt: new Date('2020-01-01T00:00:00Z'),
+      });
+      prismaWithTask.taskExecutionAttempt.findUnique.mockResolvedValueOnce({
+        attemptId: 'att-ep1-1',
+        status: 'failed',
+        executionEpoch: 1,
+      });
+      authority.executeCommand
+        .mockResolvedValueOnce({ state: { currentAttemptId: 'att-ep1-2', aggregateVersion: 4 } })
+        .mockResolvedValueOnce({ state: { currentAttemptId: 'att-ep1-2', aggregateVersion: 5 } });
+
+      const ep1Outcome = await scopedRecorder.onStatusTransition('task-1', 'in_progress', 'corr-ep1');
+      expect(ep1Outcome.verdict).toBe('recorded');
+      const ep1RetryCmd = authority.executeCommand.mock.calls[0][1];
+
+      // Replay within the same episode (same failed attempt, epoch, retryCount) produces the exact same key
+      prismaWithTask.task.findUnique.mockResolvedValueOnce({ executionEpoch: 1 });
+      prismaWithTask.taskExecutionState.findUnique.mockResolvedValueOnce({
+        taskId: 'task-1',
+        aggregateVersion: 3n,
+        currentAttemptId: 'att-ep1-1',
+        retryCount: 0n,
+        retryEligibleAt: new Date('2020-01-01T00:00:00Z'),
+      });
+      prismaWithTask.taskExecutionAttempt.findUnique.mockResolvedValueOnce({
+        attemptId: 'att-ep1-1',
+        status: 'failed',
+        executionEpoch: 1,
+      });
+      authority.executeCommand
+        .mockResolvedValueOnce({ state: { currentAttemptId: 'att-ep1-2', aggregateVersion: 4 } })
+        .mockResolvedValueOnce({ state: { currentAttemptId: 'att-ep1-2', aggregateVersion: 5 } });
+
+      await scopedRecorder.onStatusTransition('task-1', 'in_progress', 'corr-ep1-replay');
+      const ep1ReplayRetryCmd = authority.executeCommand.mock.calls[2][1];
+      expect(ep1ReplayRetryCmd.idempotencyKey).toBe(ep1RetryCmd.idempotencyKey);
+
+      // Episode 2 (after reopen resets retryCount to 0): executionEpoch = 2, fresh attempt
+      prismaWithTask.task.findUnique.mockResolvedValueOnce({ executionEpoch: 2 });
+      prismaWithTask.taskExecutionState.findUnique.mockResolvedValueOnce({
+        taskId: 'task-1',
+        aggregateVersion: 9n,
+        currentAttemptId: 'att-ep2-1',
+        retryCount: 0n,
+        retryEligibleAt: new Date('2020-01-01T00:00:00Z'),
+      });
+      prismaWithTask.taskExecutionAttempt.findUnique.mockResolvedValueOnce({
+        attemptId: 'att-ep2-1',
+        status: 'failed',
+        executionEpoch: 2,
+      });
+      authority.executeCommand
+        .mockResolvedValueOnce({ state: { currentAttemptId: 'att-ep2-2', aggregateVersion: 10 } })
+        .mockResolvedValueOnce({ state: { currentAttemptId: 'att-ep2-2', aggregateVersion: 11 } });
+
+      const ep2Outcome = await scopedRecorder.onStatusTransition('task-1', 'in_progress', 'corr-ep2');
+      expect(ep2Outcome.verdict).toBe('recorded');
+      const ep2RetryCmd = authority.executeCommand.mock.calls[4][1];
+
+      expect(ep1RetryCmd.kind).toBe('issue_retry_attempt');
+      expect(ep2RetryCmd.kind).toBe('issue_retry_attempt');
+      expect(ep1RetryCmd.idempotencyKey).toBe('retry:task-1:e1:att-ep1-1:1');
+      expect(ep2RetryCmd.idempotencyKey).toBe('retry:task-1:e2:att-ep2-1:1');
+      expect(ep2RetryCmd.idempotencyKey).not.toBe(ep1RetryCmd.idempotencyKey);
+    });
   });
 
   describe('leaving in_progress to a terminal task status', () => {

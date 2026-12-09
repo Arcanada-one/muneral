@@ -249,11 +249,17 @@ export class TaskExecutionRecorderService {
       if (!eligible) {
         return { verdict: 'skipped', reason: 'retry not yet eligible (backoff window open)' };
       }
+      const nextRetryCount = Number(state.retryCount) + 1;
+      const retryEpoch = taskExecutionEpoch ?? attemptEpoch;
+      const retryKey =
+        retryEpoch !== undefined
+          ? `retry:${taskId}:e${retryEpoch}:${attempt.attemptId}:${nextRetryCount}`
+          : `retry:${taskId}:${attempt.attemptId}:${nextRetryCount}`;
       const retried = await this.executionAuthority.executeCommand(this.prisma, {
         kind: 'issue_retry_attempt',
         taskId,
         expectedVersion: aggregateVersion,
-        idempotencyKey: `retry:${taskId}:${Number(state.retryCount) + 1}`,
+        idempotencyKey: retryKey,
         causationId: correlationId,
         correlationId,
         evidenceRefs: [],
