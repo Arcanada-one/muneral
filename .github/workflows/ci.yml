@@ -105,59 +105,70 @@ jobs:
         run: mkdir -p reports
       - name: Confirm tested-tree reuse proof
         run: printf 'tested-tree reuse=%s tree=%s\n' '${{ needs.tested-tree.outputs.reuse }}' "$(git rev-parse 'HEAD^{tree}')"
-      - name: Test Ops Bot secret gate contract
-        id: opsbot_secret_gate_test
-        if: needs.tested-tree.outputs.reuse != 'true'
-        continue-on-error: true
-        run: bash scripts/ci/opsbot-secret-gate.test.sh
-      - name: Test runner deploy-broker preflight contract
-        id: runner_broker_preflight_test
-        if: needs.tested-tree.outputs.reuse != 'true'
-        continue-on-error: true
-        run: bash scripts/ci/runner-broker-preflight.test.sh
-      - name: Test tested-tree reuse qualification
-        id: tested_tree_unit
-        if: needs.tested-tree.outputs.reuse != 'true'
-        continue-on-error: true
-        run: python3 -I scripts/ci/test_tested_tree.py
-      - name: Test semantic aggregate readback contract
-        id: semantic_readback_contract
+      - name: Run read-only CI contract tests in parallel
+        id: contract_tests
         if: needs.tested-tree.outputs.reuse != 'true'
         continue-on-error: true
         run: |
-          node --test apps/api/scripts/semantic-aggregate-readback.test.mjs
-          node --test apps/api/scripts/run-jest-isolated.test.mjs
-          bash scripts/ci/semantic-readback-caller-contract.test.sh
-      # A2-255: the endpoint probes are a verifier, so they need a verifier of their own. This runs
-      # scripts/probe-endpoints.sh against a loopback stub that serves deliberately broken /health
-      # bodies and asserts each one goes RED — including the exact hole A2-251 measured, where the
-      # controller's `0.0.0-unknown` sentinel was recorded as a valid version.
-      - name: Test /health identity probes go red on a build that cannot name itself
-        id: health_identity_probe_test
-        if: needs.tested-tree.outputs.reuse != 'true'
-        continue-on-error: true
-        run: bash scripts/ci/probe-health-identity.test.sh
-      # A2-267: the agent-task list must carry `contractDigest` on every row. This serves rows with
-      # the key missing or malformed from a loopback stub and asserts the probe goes RED on each.
-      - name: Test the contract-digest probe goes red on a build without the field
-        id: contract_digest_probe_test
-        if: needs.tested-tree.outputs.reuse != 'true'
-        continue-on-error: true
-        run: bash scripts/ci/probe-contract-digest.test.sh
-      # regenerate-derived-artefacts exit 141 (SIGPIPE) under pipefail when `git show | grep -m1`
-      # / `head -1` close early — measured on runs 44290158619 / inventory 2026-11-18.
-      - name: Test regenerate-derived base-facts parsers reject SIGPIPE pipelines
-        id: regenerate_derived_base_facts_test
-        if: needs.tested-tree.outputs.reuse != 'true'
-        continue-on-error: true
-        run: bash scripts/ci/regenerate-derived-base-facts.test.sh
-      # A2-330: the post-deploy canary must be able to go red — a route missing from the resident
-      # route table, a 405, a router no-match 404 — and must never send anything but a GET.
-      - name: Test the post-deploy canary goes red
-        id: canary_red_test
-        if: needs.tested-tree.outputs.reuse != 'true'
-        continue-on-error: true
-        run: python3 -m unittest discover -s scripts/canary -p 'test_*.py'
+          set -uo pipefail
+          log_dir="${RUNNER_TEMP}/contract-tests"
+          mkdir -p "${log_dir}"
+
+          run_check() {
+            local name="$1"
+            shift
+            local log="${log_dir}/${name}.log"
+            local rc=0
+            "$@" > "${log}" 2>&1 || rc=$?
+            printf '%s\n' "${rc}" > "${log_dir}/${name}.rc"
+          }
+
+          run_semantic_readback_contract() {
+            node --test apps/api/scripts/semantic-aggregate-readback.test.mjs &&
+            node --test apps/api/scripts/run-jest-isolated.test.mjs &&
+            bash scripts/ci/semantic-readback-caller-contract.test.sh
+          }
+
+          checks=(
+            opsbot_secret_gate_test
+            runner_broker_preflight_test
+            tested_tree_unit
+            semantic_readback_contract
+            health_identity_probe_test
+            contract_digest_probe_test
+            regenerate_derived_base_facts_test
+            canary_red_test
+          )
+
+          run_check opsbot_secret_gate_test bash scripts/ci/opsbot-secret-gate.test.sh &
+          run_check runner_broker_preflight_test bash scripts/ci/runner-broker-preflight.test.sh &
+          run_check tested_tree_unit python3 -I scripts/ci/test_tested_tree.py &
+          run_check semantic_readback_contract run_semantic_readback_contract &
+          # A2-255: verify /health identity probes go red on a build that cannot name itself
+          run_check health_identity_probe_test bash scripts/ci/probe-health-identity.test.sh &
+          # A2-267: verify contract-digest probe goes red on a build without the field
+          run_check contract_digest_probe_test bash scripts/ci/probe-contract-digest.test.sh &
+          # Verify regenerate-derived base-facts parsers reject SIGPIPE pipelines
+          run_check regenerate_derived_base_facts_test bash scripts/ci/regenerate-derived-base-facts.test.sh &
+          # A2-330: verify post-deploy canary goes red on missing/405/404 routes
+          run_check canary_red_test python3 -m unittest discover -s scripts/canary -p 'test_*.py' &
+          wait
+
+          any_failed=0
+          for name in "${checks[@]}"; do
+            rc="$(cat "${log_dir}/${name}.rc" 2>/dev/null || echo 1)"
+            if [ "${rc}" = "0" ]; then
+              outcome="success"
+            else
+              outcome="failure"
+              any_failed=1
+            fi
+            echo "${name}=${outcome}" >> "${GITHUB_OUTPUT}"
+            echo "::group::${name} (${outcome}, rc=${rc})"
+            cat "${log_dir}/${name}.log" 2>/dev/null || true
+            echo "::endgroup::"
+          done
+          exit "${any_failed}"
       - name: Enable corepack (pnpm@11.5.2 from packageManager field)
         if: needs.tested-tree.outputs.reuse != 'true'
         run: |
@@ -169,7 +180,9 @@ jobs:
         if: needs.tested-tree.outputs.reuse != 'true'
         with:
           node-version: 26.13.0
-          cache: pnpm
+          # Self-hosted runners persist the local pnpm store on disk; skip the redundant
+          # ~591 MB remote GitHub Actions cache download/extract on every run (~29 s).
+          package-manager-cache: false
       - name: Test standalone browser stderr sanitizer
         id: sanitize_browser_stderr_test
         if: needs.tested-tree.outputs.reuse != 'true'
@@ -267,7 +280,7 @@ jobs:
           mkdir -p reports
           # No --bail: collect every failure into the JSON report.
           NODE_OPTIONS=--experimental-vm-modules \
-            pnpm --filter @muneral/api exec node scripts/run-jest-isolated.mjs --concurrency 4 --min-test-files 100 --json --outputFile ../../reports/jest.json
+            pnpm --filter @muneral/api exec node scripts/run-jest-isolated.mjs --concurrency 8 --min-test-files 100 --json --outputFile ../../reports/jest.json
         env:
           DATABASE_URL: postgresql://test:test@localhost:${{ job.services.postgres.ports['5432'] }}/muneral_test
           MUN0020_DB_URL: postgresql://test:test@localhost:${{ job.services.postgres.ports['5432'] }}/muneral_test
@@ -293,14 +306,14 @@ jobs:
         run: |
           mkdir -p reports "${RUNNER_TEMP}/error-ledger"
           cat > "${RUNNER_TEMP}/error-ledger/step-outcomes.txt" <<'EOF'
-          opsbot_secret_gate_test=${{ steps.opsbot_secret_gate_test.outcome }}
-          runner_broker_preflight_test=${{ steps.runner_broker_preflight_test.outcome }}
-          tested_tree_unit=${{ steps.tested_tree_unit.outcome }}
-          semantic_readback_contract=${{ steps.semantic_readback_contract.outcome }}
-          health_identity_probe_test=${{ steps.health_identity_probe_test.outcome }}
-          contract_digest_probe_test=${{ steps.contract_digest_probe_test.outcome }}
-          regenerate_derived_base_facts_test=${{ steps.regenerate_derived_base_facts_test.outcome }}
-          canary_red_test=${{ steps.canary_red_test.outcome }}
+          opsbot_secret_gate_test=${{ steps.contract_tests.outputs.opsbot_secret_gate_test || steps.contract_tests.outcome }}
+          runner_broker_preflight_test=${{ steps.contract_tests.outputs.runner_broker_preflight_test || steps.contract_tests.outcome }}
+          tested_tree_unit=${{ steps.contract_tests.outputs.tested_tree_unit || steps.contract_tests.outcome }}
+          semantic_readback_contract=${{ steps.contract_tests.outputs.semantic_readback_contract || steps.contract_tests.outcome }}
+          health_identity_probe_test=${{ steps.contract_tests.outputs.health_identity_probe_test || steps.contract_tests.outcome }}
+          contract_digest_probe_test=${{ steps.contract_tests.outputs.contract_digest_probe_test || steps.contract_tests.outcome }}
+          regenerate_derived_base_facts_test=${{ steps.contract_tests.outputs.regenerate_derived_base_facts_test || steps.contract_tests.outcome }}
+          canary_red_test=${{ steps.contract_tests.outputs.canary_red_test || steps.contract_tests.outcome }}
           sanitize_browser_stderr_test=${{ steps.sanitize_browser_stderr_test.outcome }}
           eslint=${{ steps.eslint.outcome }}
           tsc=${{ steps.tsc.outcome }}
