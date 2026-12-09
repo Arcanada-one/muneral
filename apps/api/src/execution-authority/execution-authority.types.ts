@@ -82,7 +82,8 @@ export type TransitionEventType =
   | 'attempt:succeeded'
   | 'attempt:failed'
   | 'attempt:cancelled'
-  | 'attempt:retry_issued';
+  | 'attempt:retry_issued'
+  | 'attempt:reopened';
 
 /** Maps a TransitionEventType to the target AttemptStatus it implies. */
 export const EVENT_TO_ATTEMPT_STATUS: Record<
@@ -95,6 +96,7 @@ export const EVENT_TO_ATTEMPT_STATUS: Record<
   'attempt:failed': 'failed',
   'attempt:cancelled': 'cancelled',
   'attempt:retry_issued': 'issued',
+  'attempt:reopened': 'issued',
 };
 
 // ---------------------------------------------------------------------------
@@ -118,6 +120,7 @@ export interface TaskExecutionAttempt {
   taskId: string;
   ordinal: number;
   status: AttemptStatus;
+  executionEpoch?: number;
   issuedAt: Date;
   startedAt: Date | null;
   completedAt: Date | null;
@@ -180,10 +183,21 @@ export interface IssueRetryAttemptCommand {
   readonly evidenceRefs: EvidenceRef[];
 }
 
+export interface IssueReopenAttemptCommand {
+  readonly kind: 'issue_reopen_attempt';
+  readonly taskId: string;
+  readonly expectedVersion: number;
+  readonly idempotencyKey: string;
+  readonly causationId: string;
+  readonly correlationId: string;
+  readonly evidenceRefs: EvidenceRef[];
+}
+
 export type ExecutionAuthorityCommand =
   | IssueInitialAttemptCommand
   | TransitionAttemptCommand
-  | IssueRetryAttemptCommand;
+  | IssueRetryAttemptCommand
+  | IssueReopenAttemptCommand;
 
 // ---------------------------------------------------------------------------
 // Idempotency record

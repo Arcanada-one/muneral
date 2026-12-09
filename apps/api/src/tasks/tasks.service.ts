@@ -1062,10 +1062,36 @@ export class TasksService {
 
     const updated = await this.prisma.$transaction(
       async (tx) => {
-        const u = await tx.task.update({
-          where: { id: taskId },
-          data: { status: dto.status },
-        });
+        let u;
+        if (dto.expectedExecutionEpoch !== undefined) {
+          const changed = await tx.task.updateMany({
+            where: {
+              id: taskId,
+              status: previousStatus,
+              executionEpoch: dto.expectedExecutionEpoch,
+            },
+            data: {
+              status: dto.status,
+              executionEpoch: { increment: 1 },
+            },
+          });
+          if (changed.count !== 1) {
+            throw new ConflictException({
+              code: 'EXECUTION_EPOCH_CONFLICT',
+              message:
+                'Task status or execution epoch changed concurrently; refresh and retry',
+            });
+          }
+          u = await tx.task.findUniqueOrThrow({ where: { id: taskId } });
+        } else {
+          u = await tx.task.update({
+            where: { id: taskId },
+            data: {
+              status: dto.status,
+              executionEpoch: { increment: 1 },
+            },
+          });
+        }
 
         await this.fieldStateService.recompute(tx, u);
 
@@ -1148,7 +1174,10 @@ export class TasksService {
 
     const { updated, auditEventId } = await this.prisma.$transaction(
       async (tx) => {
-        const u = await tx.task.update({ where: { id: taskId }, data });
+        const u = await tx.task.update({
+          where: { id: taskId },
+          data: { ...data, executionEpoch: { increment: 1 } },
+        });
         await this.fieldStateService.recompute(tx, u);
         const audit = await tx.activityLog.create({
           data: {
@@ -1202,7 +1231,10 @@ export class TasksService {
 
     const updated = await this.prisma.$transaction(
       async (tx) => {
-        const u = await tx.task.update({ where: { id: taskId }, data });
+        const u = await tx.task.update({
+          where: { id: taskId },
+          data: { ...data, executionEpoch: { increment: 1 } },
+        });
 
         await this.fieldStateService.recompute(tx, u);
 

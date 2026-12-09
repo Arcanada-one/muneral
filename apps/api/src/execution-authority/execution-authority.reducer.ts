@@ -15,6 +15,7 @@ import {
 import type {
   ExecutionAuthorityCommand,
   IssueInitialAttemptCommand,
+  IssueReopenAttemptCommand,
   IssueRetryAttemptCommand,
   ReducerResult,
   TaskExecutionAttempt,
@@ -56,6 +57,8 @@ export function reduce(
     attemptId: string;
     transitionId: string;
     now: Date;
+    executionEpoch?: number;
+    nextOrdinal?: number;
   },
 ): ReducerResult | ExecutionAuthorityError {
   switch (command.kind) {
@@ -75,6 +78,8 @@ export function reduce(
         command,
         deps,
       );
+    case 'issue_reopen_attempt':
+      return reduceReopenAttempt(currentState, command, deps);
   }
 }
 
@@ -85,7 +90,12 @@ export function reduce(
 function reduceInitialAttempt(
   currentState: TaskExecutionState | null,
   command: IssueInitialAttemptCommand,
-  deps: { attemptId: string; transitionId: string; now: Date },
+  deps: {
+    attemptId: string;
+    transitionId: string;
+    now: Date;
+    executionEpoch?: number;
+  },
 ): ReducerResult | ExecutionAuthorityError {
   // Guard: expectedVersion must be 0 (no aggregate exists yet)
   if (command.expectedVersion !== 0) {
@@ -126,6 +136,7 @@ function reduceInitialAttempt(
     taskId: command.taskId,
     ordinal: 1,
     status: 'issued',
+    ...(deps.executionEpoch !== undefined ? { executionEpoch: deps.executionEpoch } : {}),
     issuedAt: deps.now,
     startedAt: null,
     completedAt: null,
@@ -265,7 +276,13 @@ function reduceRetryAttempt(
   currentState: TaskExecutionState | null,
   currentAttempt: TaskExecutionAttempt | null,
   command: IssueRetryAttemptCommand,
-  deps: { attemptId: string; transitionId: string; now: Date },
+  deps: {
+    attemptId: string;
+    transitionId: string;
+    now: Date;
+    executionEpoch?: number;
+    nextOrdinal?: number;
+  },
 ): ReducerResult | ExecutionAuthorityError {
   // Guard: there must be an existing aggregate
   if (currentState === null) {
@@ -354,13 +371,14 @@ function reduceRetryAttempt(
     retryEligibleAt: null,
   };
 
-  const ordinal = currentState.retryCount + 2; // ordinal 1 was first, retryCount was 0-based for spent retries
+  const ordinal = deps.nextOrdinal ?? (currentState.retryCount + 2); // ordinal 1 was first, retryCount was 0-based for spent retries
 
   const attempt: TaskExecutionAttempt = {
     attemptId: deps.attemptId,
     taskId: command.taskId,
     ordinal,
     status: 'issued',
+    ...(deps.executionEpoch !== undefined ? { executionEpoch: deps.executionEpoch } : {}),
     issuedAt: deps.now,
     startedAt: null,
     completedAt: null,
@@ -374,6 +392,83 @@ function reduceRetryAttempt(
     idempotencyKey: command.idempotencyKey,
     commandDigest: '', // filled by service
     transitionPayload: {} as Record<string, unknown>,
+    committedResult: {} as Record<string, unknown>,
+    evidenceRefs: command.evidenceRefs,
+    causationId: command.causationId,
+    correlationId: command.correlationId,
+  };
+
+  return { nextState, attempt, transition };
+}
+
+// ---------------------------------------------------------------------------
+// issue_reopen_attempt
+// ---------------------------------------------------------------------------
+
+function reduceReopenAttempt(
+  currentState: TaskExecutionState | null,
+  command: IssueReopenAttemptCommand,
+  deps: {
+    attemptId: string;
+    transitionId: string;
+    now: Date;
+    executionEpoch?: number;
+    nextOrdinal?: number;
+  },
+): ReducerResult | ExecutionAuthorityError {
+  if (currentState === null) {
+    return new StaleVersionError(command.taskId, command.expectedVersion, 0);
+  }
+  if (command.expectedVersion !== currentState.aggregateVersion) {
+    return new StaleVersionError(
+      command.taskId,
+      command.expectedVersion,
+      currentState.aggregateVersion,
+    );
+  }
+  if (currentState.currentAttemptId !== null) {
+    return new InvalidTransitionError(
+      command.taskId,
+      currentState.currentAttemptId,
+      'active',
+      'reopen',
+    );
+  }
+
+  const newVersion = currentState.aggregateVersion + 1;
+  const nextState: TaskExecutionState = {
+    taskId: currentState.taskId,
+    aggregateVersion: newVersion,
+    currentAttemptId: deps.attemptId,
+    retryBudget: currentState.retryBudget,
+    retryCount: 0,
+    retryBackoffMs: currentState.retryBackoffMs,
+    retryEligibleAt: null,
+  };
+
+  const ordinal = deps.nextOrdinal ?? 2;
+  const attempt: TaskExecutionAttempt = {
+    attemptId: deps.attemptId,
+    taskId: command.taskId,
+    ordinal,
+    status: 'issued',
+    ...(deps.executionEpoch !== undefined ? { executionEpoch: deps.executionEpoch } : {}),
+    issuedAt: deps.now,
+    startedAt: null,
+    completedAt: null,
+  };
+
+  const transition = {
+    taskId: command.taskId,
+    attemptId: deps.attemptId,
+    aggregateVersion: newVersion,
+    eventType: 'attempt:reopened' as const,
+    idempotencyKey: command.idempotencyKey,
+    commandDigest: '', // filled by service
+    transitionPayload:
+      deps.executionEpoch !== undefined
+        ? ({ executionEpoch: deps.executionEpoch } as Record<string, unknown>)
+        : ({} as Record<string, unknown>),
     committedResult: {} as Record<string, unknown>,
     evidenceRefs: command.evidenceRefs,
     causationId: command.causationId,

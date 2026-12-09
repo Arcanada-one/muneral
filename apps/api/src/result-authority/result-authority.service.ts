@@ -70,6 +70,36 @@ const TX_OPTS = {
  */
 const COMMITTABLE_ATTEMPT_STATUSES = new Set(['running']);
 
+/** Task statuses that durably forbid any new result acceptance. */
+const TERMINAL_TASK_STATUSES = new Set(['cancelled', 'done', 'archived']);
+
+class ExecutionEpochConflictInternalError extends Error {
+  constructor(
+    public readonly taskId: string,
+    public readonly expectedEpoch: number,
+  ) {
+    super(
+      `Execution epoch conflict for task ${taskId}: expected ${expectedEpoch}`,
+    );
+    this.name = 'ExecutionEpochConflictInternalError';
+  }
+}
+
+export interface RevokeAuthorityInput {
+  taskId: string;
+  attemptId?: string | null;
+  principalId?: string | null;
+  reason: string;
+}
+
+export interface RevokeAuthorityOutcome {
+  revocationId: string;
+  taskId: string;
+  revokedEpoch: number;
+  newExecutionEpoch: number;
+  revokedAt: Date;
+}
+
 export interface CommittedResultOutcome {
   resultRef: CommittedResultRefV0;
   receipt: CompletionReceiptV0;
@@ -137,8 +167,91 @@ export class ResultAuthorityService {
       if (err instanceof StaleVersionError) {
         return this.mapStaleVersionRace(err);
       }
+      if (err instanceof ExecutionEpochConflictInternalError) {
+        return new ResultBindingError(
+          'executionEpoch',
+          String(err.expectedEpoch),
+          'a concurrently invalidated or superseded task execution epoch',
+        );
+      }
       throw err;
     }
+  }
+
+  /**
+   * Durably revoke execution authority for a task (optionally scoped to an
+   * attempt and/or principal) and advance the task's monotonic execution epoch
+   * in a single transaction.
+   */
+  async revokeAuthority(
+    prisma: TransactionalClient,
+    input: RevokeAuthorityInput,
+  ): Promise<RevokeAuthorityOutcome> {
+    return prisma.$transaction(async (tx: PrismaTx) => {
+      const now = this.clock.now();
+      let currentEpoch: number;
+      if (typeof tx.$queryRaw === 'function') {
+        const rows = (await tx.$queryRaw`
+          SELECT id, execution_epoch
+            FROM public.tasks
+           WHERE id = ${input.taskId}::uuid
+             FOR UPDATE
+        `) as Array<{ id: string; execution_epoch: number | bigint }>;
+        if (rows.length === 0) {
+          throw new ResultBindingError(
+            'taskId',
+            'an existing task row',
+            `no task ${input.taskId}`,
+          );
+        }
+        currentEpoch = Number(rows[0].execution_epoch);
+      } else {
+        const taskRow = await tx.task.findUnique({
+          where: { id: input.taskId },
+          select: { id: true, executionEpoch: true },
+        });
+        if (!taskRow) {
+          throw new ResultBindingError(
+            'taskId',
+            'an existing task row',
+            `no task ${input.taskId}`,
+          );
+        }
+        currentEpoch = Number(taskRow.executionEpoch ?? 1);
+      }
+
+      const updated = await tx.task.updateMany({
+        where: { id: input.taskId, executionEpoch: currentEpoch },
+        data: { executionEpoch: { increment: 1 } },
+      });
+      if (updated.count !== 1) {
+        throw new ExecutionEpochConflictInternalError(
+          input.taskId,
+          currentEpoch,
+        );
+      }
+
+      const revocationId = this.idSource.generate();
+      await tx.taskAuthorityRevocation.create({
+        data: {
+          id: revocationId,
+          taskId: input.taskId,
+          attemptId: input.attemptId ?? null,
+          principalId: input.principalId ?? null,
+          revokedEpoch: currentEpoch,
+          reason: input.reason,
+          revokedAt: now,
+        },
+      });
+
+      return {
+        revocationId,
+        taskId: input.taskId,
+        revokedEpoch: currentEpoch,
+        newExecutionEpoch: currentEpoch + 1,
+        revokedAt: now,
+      };
+    }, TX_OPTS);
   }
 
   // -------------------------------------------------------------------------
@@ -211,6 +324,70 @@ export class ResultAuthorityService {
       binding.principalId ?? binding.principal_id,
     );
 
+    // ---- 3.5. Expiry & row-locked task execution-epoch boundary (safe) ----
+    const now = this.clock.now();
+    const rawExpiresAt = binding.expiresAt ?? binding.expires_at ?? null;
+    if (rawExpiresAt !== null && rawExpiresAt !== undefined) {
+      const expiresAt = new Date(rawExpiresAt);
+      if (now.getTime() >= expiresAt.getTime()) {
+        return new ResultBindingError(
+          'binding.expiresAt',
+          `an unexpired binding at ${now.toISOString()}`,
+          `expired at ${expiresAt.toISOString()}`,
+        );
+      }
+    }
+
+    let taskRow: { id: string; status: string; executionEpoch: number } | null =
+      null;
+    let hasTaskBoundary = false;
+    if (typeof tx.$queryRaw === 'function') {
+      hasTaskBoundary = true;
+      const rows = (await tx.$queryRaw`
+        SELECT id, status, execution_epoch
+          FROM public.tasks
+         WHERE id = ${mutation.taskId}::uuid
+           FOR UPDATE
+      `) as Array<{ id: string; status: string; execution_epoch: number | bigint }>;
+      if (rows.length > 0) {
+        taskRow = {
+          id: String(rows[0].id),
+          status: String(rows[0].status),
+          executionEpoch: Number(rows[0].execution_epoch),
+        };
+      }
+    } else if (tx.task && typeof tx.task.findUnique === 'function') {
+      hasTaskBoundary = true;
+      const row = await tx.task.findUnique({
+        where: { id: mutation.taskId },
+        select: { id: true, status: true, executionEpoch: true },
+      });
+      if (row) {
+        taskRow = {
+          id: String(row.id),
+          status: String(row.status),
+          executionEpoch: Number(row.executionEpoch ?? row.execution_epoch ?? 1),
+        };
+      }
+    }
+
+    if (hasTaskBoundary) {
+      if (!taskRow) {
+        return new ResultBindingError(
+          'taskId',
+          'an existing task row',
+          `no task ${mutation.taskId}`,
+        );
+      }
+      if (TERMINAL_TASK_STATUSES.has(taskRow.status)) {
+        return new ResultBindingError(
+          'task.status',
+          'a non-terminal task status',
+          taskRow.status,
+        );
+      }
+    }
+
     // ---- 4. Aggregate and attempt ownership (safe) ----
     const stateRow = await tx.taskExecutionState.findUnique({
       where: { taskId: mutation.taskId },
@@ -257,6 +434,57 @@ export class ResultAuthorityService {
       );
     }
 
+    // ---- 4.5. Monotonic execution-epoch & revocation boundary (safe) ----
+    const rawAttemptEpoch = attemptRow.executionEpoch ?? attemptRow.execution_epoch;
+    const rawBindingEpoch = binding.executionEpoch ?? binding.execution_epoch;
+    const attemptEpoch =
+      rawAttemptEpoch !== undefined && rawAttemptEpoch !== null
+        ? Number(rawAttemptEpoch)
+        : undefined;
+    const boundEpoch =
+      rawBindingEpoch !== undefined && rawBindingEpoch !== null
+        ? Number(rawBindingEpoch)
+        : attemptEpoch ?? (taskRow ? taskRow.executionEpoch : 1);
+
+    if (attemptEpoch !== undefined && attemptEpoch !== boundEpoch) {
+      return new ResultBindingError(
+        'executionEpoch',
+        String(boundEpoch),
+        String(attemptEpoch),
+      );
+    }
+    if (hasTaskBoundary && taskRow && taskRow.executionEpoch !== boundEpoch) {
+      return new ResultBindingError(
+        'executionEpoch',
+        String(taskRow.executionEpoch),
+        String(boundEpoch),
+      );
+    }
+
+    if (
+      tx.taskAuthorityRevocation &&
+      typeof tx.taskAuthorityRevocation.findFirst === 'function'
+    ) {
+      const revocation = await tx.taskAuthorityRevocation.findFirst({
+        where: {
+          taskId: mutation.taskId,
+          revokedAt: { lte: now },
+          revokedEpoch: { gte: boundEpoch },
+          AND: [
+            { OR: [{ attemptId: null }, { attemptId: mutation.attemptId }] },
+            { OR: [{ principalId: null }, { principalId: boundPrincipalId }] },
+          ],
+        },
+      });
+      if (revocation) {
+        return new ResultBindingError(
+          'binding.revocation',
+          'an unrevoked execution authority',
+          `revoked (${String(revocation.reason ?? 'revoked')}) at epoch ${String(revocation.revokedEpoch ?? revocation.revoked_epoch)}`,
+        );
+      }
+    }
+
     // ---- 5. Expected node version (safe) ----
     const latestNode = await tx.taskResultNode.findFirst({
       where: { taskId: mutation.taskId, nodeId: mutation.nodeId },
@@ -275,7 +503,6 @@ export class ResultAuthorityService {
     const nodeVersion = currentNodeVersion + 1;
 
     // ---- 6. Server-authored identity (safe) ----
-    const now = this.clock.now();
     const resultDigest = resultNodeDigest(mutation.resultNode);
     const resultNodeId = this.idSource.generate();
     const transitionId = this.idSource.generate();
@@ -381,6 +608,30 @@ export class ResultAuthorityService {
       throw new Error(
         `Result authority invariant violation: predicted aggregate version ${aggregateVersion}, committed ${committed.state.aggregateVersion}`,
       );
+    }
+
+    // Common conditional write boundary on public.tasks: advance execution_epoch
+    // atomically inside the accepting transaction so a concurrent cancel/rebind
+    // cannot also win for the same epoch.
+    if (
+      hasTaskBoundary &&
+      tx.task &&
+      typeof tx.task.updateMany === 'function'
+    ) {
+      const epochClaim = await tx.task.updateMany({
+        where: {
+          id: mutation.taskId,
+          executionEpoch: boundEpoch,
+          status: { notIn: Array.from(TERMINAL_TASK_STATUSES) },
+        },
+        data: { executionEpoch: { increment: 1 } },
+      });
+      if (epochClaim.count !== 1) {
+        throw new ExecutionEpochConflictInternalError(
+          mutation.taskId,
+          boundEpoch,
+        );
+      }
     }
 
     await tx.taskResultNode.create({

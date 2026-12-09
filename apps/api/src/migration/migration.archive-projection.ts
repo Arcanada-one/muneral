@@ -37,7 +37,11 @@ export async function projectArchiveForNewImport(
   if (!hasArchive) return;
   const updated = await tx.task.updateMany({
     where: { id: taskId, status: task.status, revision: task.revision },
-    data: { status: 'archived', revision: { increment: 1 } },
+    data: {
+      status: 'archived',
+      revision: { increment: 1 },
+      executionEpoch: { increment: 1 },
+    },
   });
   if (updated.count !== 1) throw new Error('archive projection lost its locked task');
   const projected = await tx.task.findUniqueOrThrow({ where: { id: taskId } });

@@ -94,7 +94,12 @@ describe('TaskRedactionService', () => {
     const out = await d.service.redact(TASK_ID, ACTOR, dto());
 
     expect(out.statusCode).toBe(201);
-    expect(d.updates).toEqual([{ title: `SEC-0076 rotate ${MARKER} in vault` }]);
+    expect(d.updates).toEqual([
+      {
+        title: `SEC-0076 rotate ${MARKER} in vault`,
+        executionEpoch: { increment: 1 },
+      },
+    ]);
     expect(d.recomputed).toHaveLength(1);
     expect(d.created[0]).toMatchObject({
       taskId: TASK_ID,
@@ -119,14 +124,24 @@ describe('TaskRedactionService', () => {
   it('replaces every identical occurrence and records the count', async () => {
     const d = makeDeps({ title: `${HVS} twice ${HVS}`, description: null });
     await d.service.redact(TASK_ID, ACTOR, dto());
-    expect(d.updates).toEqual([{ title: `${MARKER} twice ${MARKER}` }]);
+    expect(d.updates).toEqual([
+      {
+        title: `${MARKER} twice ${MARKER}`,
+        executionEpoch: { increment: 1 },
+      },
+    ]);
     expect(d.created[0]).toMatchObject({ occurrences: 2 });
   });
 
   it('redacts the description when asked, leaving the title alone', async () => {
     const d = makeDeps({ title: 'clean title', description: `see ${HVS}` });
     await d.service.redact(TASK_ID, ACTOR, dto({ field: 'description' }));
-    expect(d.updates).toEqual([{ description: `see ${MARKER}` }]);
+    expect(d.updates).toEqual([
+      {
+        description: `see ${MARKER}`,
+        executionEpoch: { increment: 1 },
+      },
+    ]);
   });
 
   it('answers 200 idempotent and touches nothing when the record already exists', async () => {

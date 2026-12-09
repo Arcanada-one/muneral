@@ -40,8 +40,14 @@ export class TaskContractBindingService {
           ...authority,
           contractDigest: dto.expectedContractDigest,
           ...(dto.expectedProjectId ? { projectId: dto.expectedProjectId } : {}),
+          ...(dto.expectedExecutionEpoch !== undefined
+            ? { executionEpoch: dto.expectedExecutionEpoch }
+            : {}),
         },
-        data: { contractDigest: dto.contractDigest },
+        data: {
+          contractDigest: dto.contractDigest,
+          executionEpoch: { increment: 1 },
+        },
       });
       if (changed.count !== 1) {
         const stillOwn = await tx.task.findFirst({ where: authority, select: { id: true } });

@@ -67,7 +67,7 @@ describe('TaskExecutionRecorderService', () => {
       });
     });
 
-    it('is not_measured when the prior episode already reached a terminal state', async () => {
+    it('reopens with a fresh attempt when the prior episode already reached a terminal state', async () => {
       prisma.taskExecutionState.findUnique.mockResolvedValue({
         taskId: 'task-1',
         aggregateVersion: 5n,
@@ -75,12 +75,30 @@ describe('TaskExecutionRecorderService', () => {
         retryCount: 0,
         retryEligibleAt: null,
       });
+      authority.executeCommand
+        .mockResolvedValueOnce({
+          state: { currentAttemptId: 'att-reopen-2', aggregateVersion: 6 },
+        })
+        .mockResolvedValueOnce({
+          state: { currentAttemptId: 'att-reopen-2', aggregateVersion: 7 },
+        });
 
       const outcome = await recorder.onStatusTransition('task-1', 'in_progress', 'corr-1');
 
-      expect(outcome.verdict).toBe('skipped');
-      expect(outcome.reason).toMatch(/terminal execution episode/);
-      expect(authority.executeCommand).not.toHaveBeenCalled();
+      expect(outcome.verdict).toBe('recorded');
+      expect(outcome.reason).toMatch(/reopened/);
+      expect(authority.executeCommand).toHaveBeenCalledTimes(2);
+      expect(authority.executeCommand.mock.calls[0][1]).toMatchObject({
+        kind: 'issue_reopen_attempt',
+        taskId: 'task-1',
+        expectedVersion: 5,
+      });
+      expect(authority.executeCommand.mock.calls[1][1]).toMatchObject({
+        kind: 'transition_attempt',
+        attemptId: 'att-reopen-2',
+        eventType: 'attempt:started',
+        expectedVersion: 6,
+      });
     });
 
     it('is idempotent when the current attempt is already running', async () => {

@@ -620,7 +620,11 @@ export class MigrationService {
       // operator's decision — including with a move the state machine forbids.
       const updated = await tx.task.updateMany({
         where: { id: taskId, revision: dto.expectedRevision, status: task.status },
-        data: { status: dto.toStatus, revision: { increment: 1 } },
+        data: {
+          status: dto.toStatus,
+          revision: { increment: 1 },
+          executionEpoch: { increment: 1 },
+        },
       });
       if (updated.count === 0) {
         const current = await tx.task.findUnique({

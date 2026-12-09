@@ -32,6 +32,7 @@ export function deriveOutboxEventType(
 ): OutboxEventType {
   switch (transitionEventType) {
     case 'attempt:issued':
+    case 'attempt:reopened':
       return 'attempt:issued';
     case 'attempt:started':
       return 'attempt:started';

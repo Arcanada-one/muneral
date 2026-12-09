@@ -396,11 +396,42 @@ export class ExecutionAuthorityService {
     }
 
     // ---- 4. Pure reducer (pre-mutation, safe — validates all invariants) ----
-    const attemptId =
+    const isIssuingNewAttempt =
       command.kind === 'issue_initial_attempt' ||
-      command.kind === 'issue_retry_attempt'
-        ? this.idSource.generate()
-        : command.attemptId;
+      command.kind === 'issue_retry_attempt' ||
+      command.kind === 'issue_reopen_attempt';
+
+    const attemptId = isIssuingNewAttempt
+      ? this.idSource.generate()
+      : command.attemptId;
+
+    let executionEpoch: number | undefined;
+    let nextOrdinal: number | undefined;
+    if (isIssuingNewAttempt) {
+      if (tx.task && typeof tx.task.findUnique === 'function') {
+        const taskRow = await tx.task.findUnique({
+          where: { id: command.taskId },
+          select: { executionEpoch: true },
+        });
+        if (taskRow && (taskRow.executionEpoch ?? taskRow.execution_epoch) !== undefined) {
+          executionEpoch = Number(taskRow.executionEpoch ?? taskRow.execution_epoch);
+        }
+      }
+      if (
+        (command.kind === 'issue_retry_attempt' || command.kind === 'issue_reopen_attempt') &&
+        tx.taskExecutionAttempt &&
+        typeof tx.taskExecutionAttempt.findFirst === 'function'
+      ) {
+        const latestAttempt = await tx.taskExecutionAttempt.findFirst({
+          where: { taskId: command.taskId },
+          orderBy: { ordinal: 'desc' },
+          select: { ordinal: true },
+        });
+        if (latestAttempt && latestAttempt.ordinal !== undefined) {
+          nextOrdinal = Number(latestAttempt.ordinal) + 1;
+        }
+      }
+    }
 
     const transitionId = preAllocated?.transitionId ?? this.idSource.generate();
 
@@ -408,6 +439,8 @@ export class ExecutionAuthorityService {
       attemptId,
       transitionId,
       now,
+      executionEpoch,
+      nextOrdinal,
     });
 
     if (result instanceof Error) return result;
@@ -642,6 +675,9 @@ export class ExecutionAuthorityService {
       taskId: attempt.taskId,
       ordinal: attempt.ordinal,
       status: attempt.status,
+      ...(attempt.executionEpoch !== undefined
+        ? { executionEpoch: attempt.executionEpoch }
+        : {}),
       issuedAt: attempt.issuedAt,
       startedAt: attempt.startedAt,
       completedAt: attempt.completedAt,
@@ -650,11 +686,15 @@ export class ExecutionAuthorityService {
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   private unmarshalAttempt(row: any): TaskExecutionAttempt {
+    const rawEpoch = row.executionEpoch ?? row.execution_epoch;
     return {
       attemptId: row.attemptId ?? row.attempt_id,
       taskId: row.taskId ?? row.task_id,
       ordinal: Number(row.ordinal),
       status: row.status,
+      ...(rawEpoch !== undefined && rawEpoch !== null
+        ? { executionEpoch: Number(rawEpoch) }
+        : {}),
       issuedAt: new Date(row.issuedAt ?? row.issued_at),
       startedAt:
         row.startedAt ?? row.started_at

@@ -123,6 +123,14 @@ export class AgentsService {
             role: dto.role,
           },
         });
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        const taskTx = (tx as any).task;
+        if (taskTx && typeof taskTx.update === 'function') {
+          await taskTx.update({
+            where: { id: taskId },
+            data: { executionEpoch: { increment: 1 } },
+          });
+        }
         await this.activityService.log(
           {
             workspaceId: task.project.workspaceId,
@@ -152,8 +160,18 @@ export class AgentsService {
       where: { taskId_agentId: { taskId, agentId } },
     });
     if (!ta) throw new NotFoundException('Agent assignment not found');
-    await this.prisma.taskAgent.delete({
-      where: { taskId_agentId: { taskId, agentId } },
+    await this.prisma.$transaction(async (tx) => {
+      await tx.taskAgent.delete({
+        where: { taskId_agentId: { taskId, agentId } },
+      });
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const taskTx = (tx as any).task;
+      if (taskTx && typeof taskTx.update === 'function') {
+        await taskTx.update({
+          where: { id: taskId },
+          data: { executionEpoch: { increment: 1 } },
+        });
+      }
     });
   }
 

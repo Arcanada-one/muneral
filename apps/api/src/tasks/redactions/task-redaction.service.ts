@@ -121,7 +121,10 @@ export class TaskRedactionService {
         async (tx) => {
           const u = await tx.task.update({
             where: { id: taskId },
-            data: dto.field === 'title' ? { title: next } : { description: next },
+            data:
+              dto.field === 'title'
+                ? { title: next, executionEpoch: { increment: 1 } }
+                : { description: next, executionEpoch: { increment: 1 } },
           });
           await this.fieldStateService.recompute(tx, u);
           const r = await tx.taskRedaction.create({

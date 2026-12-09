@@ -174,6 +174,45 @@ export function replayJournal(transitions: TaskExecutionTransition[]): {
       });
       attemptIndex.set(t.attemptId, 'issued');
       issuedAttempts.add(t.attemptId);
+    } else if (t.eventType === 'attempt:reopened') {
+      if (state === null) {
+        throw new Error(
+          `Replay invariant violation: attempt:reopened for task ${t.taskId} without prior issuance`,
+        );
+      }
+      if (issuedAttempts.has(t.attemptId)) {
+        throw new Error(
+          `Replay invariant violation at version ${t.aggregateVersion}: ` +
+            `attempt:reopened reuses attempt ID ${t.attemptId}`,
+        );
+      }
+      if (state.currentAttemptId !== null) {
+        throw new Error(
+          `Replay invariant violation at version ${t.aggregateVersion}: ` +
+            `attempt:reopened while current attempt ${state.currentAttemptId} is still active`,
+        );
+      }
+      state = {
+        taskId: state.taskId,
+        aggregateVersion: t.aggregateVersion,
+        currentAttemptId: t.attemptId,
+        retryBudget: state.retryBudget,
+        retryCount: 0,
+        retryBackoffMs: state.retryBackoffMs,
+        retryEligibleAt: null,
+      };
+      const newOrdinal = attempts.length + 1;
+      attempts.push({
+        attemptId: t.attemptId,
+        taskId: t.taskId,
+        ordinal: newOrdinal,
+        status: 'issued' as const,
+        issuedAt: t.recordedAt,
+        startedAt: null,
+        completedAt: null,
+      });
+      attemptIndex.set(t.attemptId, 'issued');
+      issuedAttempts.add(t.attemptId);
     } else {
       // Validate: attempt must have been issued
       if (!issuedAttempts.has(t.attemptId)) {

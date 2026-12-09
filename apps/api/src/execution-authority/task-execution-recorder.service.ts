@@ -132,13 +132,21 @@ export class TaskExecutionRecorderService {
 
     const aggregateVersion = Number(state.aggregateVersion);
 
+    let taskExecutionEpoch: number | undefined;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const taskDelegate = (this.prisma as any).task;
+    if (taskDelegate && typeof taskDelegate.findUnique === 'function') {
+      const taskRow = await taskDelegate.findUnique({
+        where: { id: taskId },
+        select: { executionEpoch: true },
+      });
+      if (taskRow && taskRow.executionEpoch !== undefined && taskRow.executionEpoch !== null) {
+        taskExecutionEpoch = Number(taskRow.executionEpoch);
+      }
+    }
+
     if (state.currentAttemptId === null) {
-      return {
-        verdict: 'skipped',
-        reason:
-          'task re-entered in_progress after a terminal execution episode; ' +
-          'MUN-0020 aggregate has no re-open command — not_measured for this episode',
-      };
+      return this.reopenAndStartAttempt(taskId, aggregateVersion, correlationId, taskExecutionEpoch);
     }
 
     const attempt = await this.prisma.taskExecutionAttempt.findUnique({
@@ -148,11 +156,74 @@ export class TaskExecutionRecorderService {
       return { verdict: 'failed', reason: 'currentAttemptId set but attempt row missing' };
     }
 
+    const attemptEpoch =
+      attempt.executionEpoch !== undefined && attempt.executionEpoch !== null
+        ? Number(attempt.executionEpoch)
+        : undefined;
+    const isStaleEpochAttempt =
+      taskExecutionEpoch !== undefined &&
+      attemptEpoch !== undefined &&
+      attemptEpoch !== taskExecutionEpoch;
+
     if (attempt.status === 'running') {
+      if (isStaleEpochAttempt) {
+        const cancelled = await this.executionAuthority.executeCommand(this.prisma, {
+          kind: 'transition_attempt',
+          taskId,
+          attemptId: attempt.attemptId,
+          expectedVersion: aggregateVersion,
+          eventType: 'attempt:cancelled',
+          idempotencyKey: `supersede-cancel:${attempt.attemptId}:e${taskExecutionEpoch}`,
+          causationId: correlationId,
+          correlationId,
+          evidenceRefs: [],
+          payload: { reason: 'superseded_by_execution_epoch', taskExecutionEpoch },
+          committedResult: {},
+        });
+        if (cancelled instanceof Error) {
+          return {
+            verdict: 'failed',
+            reason: `supersede stale attempt: ${cancelled.message}`,
+          };
+        }
+        return this.reopenAndStartAttempt(
+          taskId,
+          cancelled.state.aggregateVersion,
+          correlationId,
+          taskExecutionEpoch,
+        );
+      }
       return { verdict: 'skipped', reason: 'attempt already running' };
     }
 
     if (attempt.status === 'issued') {
+      if (isStaleEpochAttempt) {
+        const cancelled = await this.executionAuthority.executeCommand(this.prisma, {
+          kind: 'transition_attempt',
+          taskId,
+          attemptId: attempt.attemptId,
+          expectedVersion: aggregateVersion,
+          eventType: 'attempt:cancelled',
+          idempotencyKey: `supersede-cancel:${attempt.attemptId}:e${taskExecutionEpoch}`,
+          causationId: correlationId,
+          correlationId,
+          evidenceRefs: [],
+          payload: { reason: 'superseded_by_execution_epoch', taskExecutionEpoch },
+          committedResult: {},
+        });
+        if (cancelled instanceof Error) {
+          return {
+            verdict: 'failed',
+            reason: `supersede stale issued attempt: ${cancelled.message}`,
+          };
+        }
+        return this.reopenAndStartAttempt(
+          taskId,
+          cancelled.state.aggregateVersion,
+          correlationId,
+          taskExecutionEpoch,
+        );
+      }
       const started = await this.executionAuthority.executeCommand(this.prisma, {
         kind: 'transition_attempt',
         taskId,
@@ -217,6 +288,51 @@ export class TaskExecutionRecorderService {
     // clearsCurrentAttempt); reaching this with such a status is a data
     // inconsistency, not a case this recorder should paper over.
     return { verdict: 'failed', reason: `unexpected current attempt status ${attempt.status}` };
+  }
+
+  private async reopenAndStartAttempt(
+    taskId: string,
+    expectedVersion: number,
+    correlationId: string,
+    taskExecutionEpoch?: number,
+  ): Promise<RecordOutcome> {
+    const reopenKey =
+      taskExecutionEpoch !== undefined
+        ? `reopen:${taskId}:e${taskExecutionEpoch}:v${expectedVersion}`
+        : `reopen:${taskId}:v${expectedVersion}`;
+    const reopened = await this.executionAuthority.executeCommand(this.prisma, {
+      kind: 'issue_reopen_attempt',
+      taskId,
+      expectedVersion,
+      idempotencyKey: reopenKey,
+      causationId: correlationId,
+      correlationId,
+      evidenceRefs: [],
+    });
+    if (reopened instanceof Error) {
+      return { verdict: 'failed', reason: `issue_reopen_attempt: ${reopened.message}` };
+    }
+    const newAttemptId = reopened.state.currentAttemptId;
+    if (!newAttemptId) {
+      return { verdict: 'failed', reason: 'issue_reopen_attempt did not set currentAttemptId' };
+    }
+    const started = await this.executionAuthority.executeCommand(this.prisma, {
+      kind: 'transition_attempt',
+      taskId,
+      attemptId: newAttemptId,
+      expectedVersion: reopened.state.aggregateVersion,
+      eventType: 'attempt:started',
+      idempotencyKey: `start:${newAttemptId}`,
+      causationId: correlationId,
+      correlationId,
+      evidenceRefs: [],
+      payload: {},
+      committedResult: {},
+    });
+    if (started instanceof Error) {
+      return { verdict: 'failed', reason: `attempt:started after reopen: ${started.message}` };
+    }
+    return { verdict: 'recorded', reason: 'reopened execution with fresh attempt' };
   }
 
   private async closeAttempt(

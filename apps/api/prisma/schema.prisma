@@ -180,6 +180,10 @@ model Task {
   /// different work item. Format enforced by CreateTaskDto AND by the CHECK
   /// `tasks_contract_digest_format` in the migration.
   contractDigest String?   @map("contract_digest") @db.VarChar(71)
+  /// R2 execution-epoch authority: monotonically increasing, non-reused epoch
+  /// bumped atomically by every execution-invalidating task mutation and by
+  /// terminal result acceptance.
+  executionEpoch Int       @default(1) @map("execution_epoch")
 
   // Relations
   project        Project                  @relation(fields: [projectId], references: [id], onDelete: Cascade)
@@ -203,6 +207,7 @@ model Task {
   resultBindings TaskResultBinding[]
   resultNodes    TaskResultNode[]
   resultRefs     TaskCommittedResultRef[]
+  authorityRevocations TaskAuthorityRevocation[]
   solutionLogHeadReceipts SolutionLogHeadReceipt[]
   legacyIdentities        LegacyIdentity[]
   redactions              TaskRedaction[]
@@ -552,13 +557,14 @@ model TaskExecutionState {
 
 // One row per Muneral-issued execution attempt.
 model TaskExecutionAttempt {
-  attemptId   String    @id @map("attempt_id") @db.Uuid
-  taskId      String    @map("task_id") @db.Uuid
-  ordinal     Int
-  status      String    @db.VarChar(32)
-  issuedAt    DateTime  @map("issued_at") @db.Timestamptz()
-  startedAt   DateTime? @map("started_at") @db.Timestamptz()
-  completedAt DateTime? @map("completed_at") @db.Timestamptz()
+  attemptId      String    @id @map("attempt_id") @db.Uuid
+  taskId         String    @map("task_id") @db.Uuid
+  ordinal        Int
+  status         String    @db.VarChar(32)
+  executionEpoch Int       @default(1) @map("execution_epoch")
+  issuedAt       DateTime  @map("issued_at") @db.Timestamptz()
+  startedAt      DateTime? @map("started_at") @db.Timestamptz()
+  completedAt    DateTime? @map("completed_at") @db.Timestamptz()
 
   // Relations
   task           Task                      @relation(fields: [taskId], references: [id], onDelete: Restrict)
@@ -758,14 +764,16 @@ model WorkOutcomeRecord {
 // an execution attempt. Result adapters have read-only access through the
 // commit seam and cannot create or update this fact.
 model TaskResultBinding {
-  taskId           String   @map("task_id") @db.Uuid
-  attemptId        String   @map("attempt_id") @db.Uuid
-  cardId           String   @map("card_id") @db.VarChar(256)
-  cardDigest       String   @map("card_digest") @db.VarChar(64)
-  projectionId     String   @map("projection_id") @db.VarChar(256)
-  projectionDigest String   @map("projection_digest") @db.VarChar(64)
-  principalId      String   @map("principal_id") @db.VarChar(256)
-  recordedAt       DateTime @map("recorded_at") @db.Timestamptz()
+  taskId           String    @map("task_id") @db.Uuid
+  attemptId        String    @map("attempt_id") @db.Uuid
+  cardId           String    @map("card_id") @db.VarChar(256)
+  cardDigest       String    @map("card_digest") @db.VarChar(64)
+  projectionId     String    @map("projection_id") @db.VarChar(256)
+  projectionDigest String    @map("projection_digest") @db.VarChar(64)
+  principalId      String    @map("principal_id") @db.VarChar(256)
+  executionEpoch   Int?      @map("execution_epoch")
+  expiresAt        DateTime? @map("expires_at") @db.Timestamptz()
+  recordedAt       DateTime  @map("recorded_at") @db.Timestamptz()
 
   task       Task                     @relation(fields: [taskId], references: [id], onDelete: Restrict)
   attempt    TaskExecutionAttempt     @relation(fields: [attemptId, taskId], references: [attemptId, taskId], onDelete: Restrict)
@@ -847,6 +855,23 @@ model TaskCommittedResultRef {
   @@index([taskId, cardId])
   @@index([recordedAt])
   @@map("task_committed_result_refs")
+}
+
+// R2: append-only revocation facts for task/attempt/principal execution authority.
+model TaskAuthorityRevocation {
+  id           String   @id @db.Uuid
+  taskId       String   @map("task_id") @db.Uuid
+  attemptId    String?  @map("attempt_id") @db.Uuid
+  principalId  String?  @map("principal_id") @db.VarChar(256)
+  revokedEpoch Int      @map("revoked_epoch")
+  reason       String   @db.VarChar(256)
+  revokedAt    DateTime @map("revoked_at") @db.Timestamptz()
+
+  task Task @relation(fields: [taskId], references: [id], onDelete: Restrict)
+
+  @@index([taskId])
+  @@index([taskId, revokedEpoch])
+  @@map("task_authority_revocations")
 }
 
 // ARCA-0198: producer-authenticated provenance for one accepted SolutionLog
