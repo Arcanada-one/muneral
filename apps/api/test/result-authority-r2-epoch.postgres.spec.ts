@@ -396,6 +396,41 @@ describe('R2 execution-epoch authority repair — PostgreSQL inverse proofs', ()
     }
   });
 
+  it('2d. unconditional updateStatus(cancelled) without expectedExecutionEpoch after winning commit is refused without overwriting status', async () => {
+    const { taskId, attemptId, epoch } = await seedRunningTask();
+
+    const winner = await resultService.commitOwnedResult(
+      prisma,
+      makeProposal(taskId, attemptId),
+    );
+    expect(winner).not.toBeInstanceOf(Error);
+    expect((winner as CommittedResultOutcome).replayed).toBe(false);
+
+    const beforeEffects = await snapshotEffects(taskId);
+    await expect(
+      tasksService.updateStatus(taskId, humanActor, {
+        status: 'cancelled',
+      }),
+    ).rejects.toThrow(ConflictException);
+
+    try {
+      await tasksService.updateStatus(taskId, humanActor, {
+        status: 'cancelled',
+      });
+      throw new Error('expected ConflictException');
+    } catch (err) {
+      expect(err).toBeInstanceOf(ConflictException);
+      expect((err as ConflictException).getResponse()).toMatchObject({
+        code: 'RESULT_ALREADY_COMMITTED',
+      });
+    }
+
+    const taskAfter = await prisma.task.findUniqueOrThrow({ where: { id: taskId } });
+    expect(taskAfter.status).toBe('in_progress');
+    expect(taskAfter.executionEpoch).toBe(epoch + 1);
+    expect(await snapshotEffects(taskId)).toEqual(beforeEffects);
+  });
+
   // -------------------------------------------------------------------------
   // 3. Cancel then reopen -> fresh attempt & non-reused epoch
   // -------------------------------------------------------------------------
@@ -571,6 +606,113 @@ describe('R2 execution-epoch authority repair — PostgreSQL inverse proofs', ()
     );
     expect(refused).toBeInstanceOf(ResultBindingError);
     expect(await snapshotEffects(taskId)).toEqual(before);
+
+    // Fresh reopen after revocation issues a new attempt bound to a post-revocation epoch
+    await tasksService.updateStatus(taskId, humanActor, { status: 'todo' });
+    const reopenedTask = await tasksService.updateStatus(taskId, humanActor, {
+      status: 'in_progress',
+    });
+    expect(reopenedTask.executionEpoch).toBeGreaterThan(rev.revokedEpoch);
+
+    const stateAfterReopen = await prisma.taskExecutionState.findUniqueOrThrow({
+      where: { taskId },
+    });
+    const newAttemptId = stateAfterReopen.currentAttemptId!;
+    expect(newAttemptId).toBeTruthy();
+    expect(newAttemptId).not.toBe(attemptId);
+
+    const newAttempt = await prisma.taskExecutionAttempt.findUniqueOrThrow({
+      where: { attemptId: newAttemptId },
+    });
+    expect(newAttempt.executionEpoch).toBe(reopenedTask.executionEpoch);
+    expect(newAttempt.status).toBe('running');
+
+    await prisma.taskResultBinding.create({
+      data: {
+        taskId,
+        attemptId: newAttemptId,
+        cardId: 'card-r2',
+        cardDigest: CARD_DIGEST,
+        projectionId: 'proj-r2',
+        projectionDigest: PROJECTION_DIGEST,
+        principalId: PRINCIPAL,
+        recordedAt: clock.now(),
+      },
+    });
+
+    const freshOutcome = await resultService.commitOwnedResult(
+      prisma,
+      makeProposal(taskId, newAttemptId),
+    );
+    expect(freshOutcome).not.toBeInstanceOf(Error);
+    expect((freshOutcome as CommittedResultOutcome).replayed).toBe(false);
+    expect((freshOutcome as CommittedResultOutcome).resultRef.attemptId).toBe(
+      newAttemptId,
+    );
+  });
+
+  it('5c. lock-wait across expiry boundary evaluates clock post-lock and refuses commit with zero effects', async () => {
+    const expiresAt = new Date('2026-12-09T18:05:00.000Z');
+    currentNow = new Date('2026-12-09T18:04:59.000Z');
+    const { taskId, attemptId } = await seedRunningTask({ expiresAt });
+    const before = await snapshotEffects(taskId);
+
+    const blockerClient = makePrismaClient();
+    let releaseLock!: () => void;
+    const lockReleased = new Promise<void>((resolve) => {
+      releaseLock = resolve;
+    });
+    let lockAcquired!: () => void;
+    const lockHeld = new Promise<void>((resolve) => {
+      lockAcquired = resolve;
+    });
+
+    const blockerTx = blockerClient.$transaction(
+      async (tx: { $queryRaw: (strings: TemplateStringsArray, ...values: unknown[]) => Promise<unknown> }) => {
+        await tx.$queryRaw`
+          SELECT id FROM public.tasks WHERE id = ${taskId}::uuid FOR UPDATE
+        `;
+        lockAcquired();
+        await lockReleased;
+      },
+      { timeout: 15_000 },
+    );
+
+    try {
+      await lockHeld;
+
+      // Start commitOwnedResult while clock is still BEFORE expiry; it will block
+      // on the public.tasks FOR UPDATE row lock held by blockerTx.
+      const commitPromise = resultService.commitOwnedResult(
+        prisma,
+        makeProposal(taskId, attemptId),
+      );
+
+      // Wait until Postgres reports a waiting lock (up to 3s) so we know
+      // commitOwnedResult has reached the FOR UPDATE boundary while unexpired.
+      const waitDeadline = Date.now() + 3_000;
+      while (Date.now() < waitDeadline) {
+        const waiting = (await prisma.$queryRawUnsafe(
+          `SELECT count(*)::int AS cnt FROM pg_locks WHERE NOT granted`,
+        )) as Array<{ cnt: number }>;
+        if (Number(waiting[0]?.cnt ?? 0) > 0) break;
+        await new Promise((r) => setTimeout(r, 20));
+      }
+
+      // Advance clock across the expiry boundary while commitOwnedResult is blocked.
+      currentNow = new Date('2026-12-09T18:05:00.000Z');
+      releaseLock();
+      await blockerTx;
+
+      const outcome = await commitPromise;
+      expect(outcome).toBeInstanceOf(ResultBindingError);
+      expect((outcome as ResultBindingError).subject).toBe('binding.expiresAt');
+      expect(await snapshotEffects(taskId)).toEqual(before);
+    } finally {
+      releaseLock();
+      await blockerTx.catch(() => undefined);
+      await blockerClient.$disconnect();
+    }
   });
 
   // -------------------------------------------------------------------------
@@ -585,8 +727,15 @@ describe('R2 execution-epoch authority repair — PostgreSQL inverse proofs', ()
     const firstCommitted = first as CommittedResultOutcome;
     expect(firstCommitted.replayed).toBe(false);
 
-    // Invalidate task after commit
-    await tasksService.updateStatus(taskId, humanActor, { status: 'cancelled' });
+    // Invalidate task after commit (authority revocation + terminal completion)
+    await resultService.revokeAuthority(prisma, {
+      taskId,
+      attemptId,
+      principalId: PRINCIPAL,
+      reason: 'post_commit_invalidation',
+    });
+    await tasksService.updateStatus(taskId, humanActor, { status: 'review' });
+    await tasksService.updateStatus(taskId, humanActor, { status: 'done' });
 
     const beforeReplay = await snapshotEffects(taskId);
     const replayed = await resultService.commitOwnedResult(prisma, prop);
@@ -612,21 +761,56 @@ describe('R2 execution-epoch authority repair — PostgreSQL inverse proofs', ()
   // -------------------------------------------------------------------------
   // 7. Repeated reconstruction preserves invalidation durably
   // -------------------------------------------------------------------------
-  it('7. repeated PrismaClient and service reconstruction preserves cancellation and revocation', async () => {
-    const { taskId, attemptId } = await seedRunningTask();
-    await tasksService.updateStatus(taskId, humanActor, { status: 'cancelled' });
+  it('7. repeated PrismaClient and service reconstruction preserves cancellation, revocation, and expiry', async () => {
+    const cancelledCase = await seedRunningTask();
+    await tasksService.updateStatus(cancelledCase.taskId, humanActor, {
+      status: 'cancelled',
+    });
+
+    const revokedCase = await seedRunningTask();
+    await resultService.revokeAuthority(prisma, {
+      taskId: revokedCase.taskId,
+      attemptId: revokedCase.attemptId,
+      principalId: PRINCIPAL,
+      reason: 'reconstruction_revocation',
+    });
+
+    const expiresAt = new Date('2026-12-09T18:05:00.000Z');
+    const expiredCase = await seedRunningTask({ expiresAt });
+    currentNow = new Date('2026-12-09T18:05:00.000Z');
 
     for (let cycle = 0; cycle < 2; cycle++) {
       const freshClient = makePrismaClient();
       try {
         const freshServices = wireServices(freshClient);
-        const before = await snapshotEffects(taskId);
-        const res = await freshServices.res.commitOwnedResult(
+
+        // 1) Cancellation persists across reconstruction
+        const beforeCancelled = await snapshotEffects(cancelledCase.taskId);
+        const resCancelled = await freshServices.res.commitOwnedResult(
           freshClient,
-          makeProposal(taskId, attemptId),
+          makeProposal(cancelledCase.taskId, cancelledCase.attemptId),
         );
-        expect(res).toBeInstanceOf(ResultBindingError);
-        expect(await snapshotEffects(taskId)).toEqual(before);
+        expect(resCancelled).toBeInstanceOf(ResultBindingError);
+        expect(await snapshotEffects(cancelledCase.taskId)).toEqual(beforeCancelled);
+
+        // 2) Revocation persists across reconstruction
+        const beforeRevoked = await snapshotEffects(revokedCase.taskId);
+        const resRevoked = await freshServices.res.commitOwnedResult(
+          freshClient,
+          makeProposal(revokedCase.taskId, revokedCase.attemptId),
+        );
+        expect(resRevoked).toBeInstanceOf(ResultBindingError);
+        expect(await snapshotEffects(revokedCase.taskId)).toEqual(beforeRevoked);
+
+        // 3) Binding expiry persists across reconstruction
+        const beforeExpired = await snapshotEffects(expiredCase.taskId);
+        const resExpired = await freshServices.res.commitOwnedResult(
+          freshClient,
+          makeProposal(expiredCase.taskId, expiredCase.attemptId),
+        );
+        expect(resExpired).toBeInstanceOf(ResultBindingError);
+        expect((resExpired as ResultBindingError).subject).toBe('binding.expiresAt');
+        expect(await snapshotEffects(expiredCase.taskId)).toEqual(beforeExpired);
       } finally {
         await freshClient.$disconnect();
       }

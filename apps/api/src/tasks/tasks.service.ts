@@ -1084,6 +1084,37 @@ export class TasksService {
           }
           u = await tx.task.findUniqueOrThrow({ where: { id: taskId } });
         } else {
+          if (dto.status === 'cancelled') {
+            // Serialize against ResultAuthorityService.commitOwnedResult (which
+            // acquires FOR UPDATE on public.tasks) and refuse silently overwriting
+            // a task that already has a committed result.
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            const rawTx = tx as any;
+            if (typeof rawTx.$queryRaw === 'function') {
+              await rawTx.$queryRaw`
+                SELECT id
+                  FROM public.tasks
+                 WHERE id = ${taskId}::uuid
+                   FOR UPDATE
+              `;
+            }
+            if (
+              rawTx.taskCommittedResultRef &&
+              typeof rawTx.taskCommittedResultRef.findFirst === 'function'
+            ) {
+              const committed = await rawTx.taskCommittedResultRef.findFirst({
+                where: { taskId },
+                select: { resultRefId: true },
+              });
+              if (committed) {
+                throw new ConflictException({
+                  code: 'RESULT_ALREADY_COMMITTED',
+                  message:
+                    'Cannot cancel a task that already has a committed execution result',
+                });
+              }
+            }
+          }
           u = await tx.task.update({
             where: { id: taskId },
             data: {

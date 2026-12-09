@@ -324,20 +324,7 @@ export class ResultAuthorityService {
       binding.principalId ?? binding.principal_id,
     );
 
-    // ---- 3.5. Expiry & row-locked task execution-epoch boundary (safe) ----
-    const now = this.clock.now();
-    const rawExpiresAt = binding.expiresAt ?? binding.expires_at ?? null;
-    if (rawExpiresAt !== null && rawExpiresAt !== undefined) {
-      const expiresAt = new Date(rawExpiresAt);
-      if (now.getTime() >= expiresAt.getTime()) {
-        return new ResultBindingError(
-          'binding.expiresAt',
-          `an unexpired binding at ${now.toISOString()}`,
-          `expired at ${expiresAt.toISOString()}`,
-        );
-      }
-    }
-
+    // ---- 3.5. Row-locked task execution-epoch & post-lock expiry boundary (safe) ----
     let taskRow: { id: string; status: string; executionEpoch: number } | null =
       null;
     let hasTaskBoundary = false;
@@ -368,6 +355,22 @@ export class ResultAuthorityService {
           status: String(row.status),
           executionEpoch: Number(row.executionEpoch ?? row.execution_epoch ?? 1),
         };
+      }
+    }
+
+    // Evaluate clock and binding expiry AFTER acquiring the FOR UPDATE row lock
+    // so a transaction blocked on the row lock across an expiry boundary cannot
+    // commit after expiry.
+    const now = this.clock.now();
+    const rawExpiresAt = binding.expiresAt ?? binding.expires_at ?? null;
+    if (rawExpiresAt !== null && rawExpiresAt !== undefined) {
+      const expiresAt = new Date(rawExpiresAt);
+      if (now.getTime() >= expiresAt.getTime()) {
+        return new ResultBindingError(
+          'binding.expiresAt',
+          `an unexpired binding at ${now.toISOString()}`,
+          `expired at ${expiresAt.toISOString()}`,
+        );
       }
     }
 
