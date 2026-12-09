@@ -1,118 +1,524 @@
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { assertEnoughTestFiles, mergeJestReports, parseListTests } from './jest-list-tests.mjs';
 
 const apiRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const jestCli = path.join(apiRoot, 'node_modules/jest/bin/jest.js');
-const separatorIndex = process.argv.indexOf('--', 2);
-const rawArgs = separatorIndex === -1
-  ? process.argv.slice(2)
-  : process.argv.slice(separatorIndex + 1);
 
-// Runner-only flag (not passed to jest): `--min-test-files N` makes the command line itself
-// assert how many test files it discovered. Zero files is ALWAYS an error (min is at least 1).
-let minTestFiles = 1;
-const requestedArgs = [];
-for (let i = 0; i < rawArgs.length; i += 1) {
-  const arg = rawArgs[i];
-  if (arg === '--min-test-files') {
-    minTestFiles = Number(rawArgs[i + 1]);
-    i += 1;
-  } else if (arg.startsWith('--min-test-files=')) {
-    minTestFiles = Number(arg.slice('--min-test-files='.length));
-  } else {
-    requestedArgs.push(arg);
+export const MAX_CONCURRENCY = 16;
+
+// Inventoried suites that mutate canonical repository/workspace files, bind fixed ports,
+// or spawn nested test runners. These MUST run exclusively in serial after all parallel
+// workers have completely drained.
+export const DEFAULT_EXCLUSIVE_PATTERNS = Object.freeze([
+  /(?:^|\/)migration\.status-mutation\.spec\.ts$/,
+  /(?:^|\/)mun-artifacts-web-canary\.measure\.spec\.ts$/,
+]);
+
+const FORBIDDEN_DB_SUBSTRINGS = Object.freeze([
+  'prod',
+  'production',
+  'rds.amazonaws.com',
+  'supabase',
+  'neon.tech',
+]);
+
+const SAFE_PG_IDENTIFIER = /^[a-zA-Z0-9_]+$/;
+
+function parseStrictIntOption(flagName, rawValue, { min, max }) {
+  if (rawValue === undefined || rawValue === null) {
+    throw new Error(`${flagName} requires an integer between ${min} and ${max}`);
+  }
+  const trimmed = String(rawValue).trim();
+  if (!/^-?\d+$/.test(trimmed)) {
+    throw new Error(`${flagName} must be an integer between ${min} and ${max} (got ${JSON.stringify(rawValue)})`);
+  }
+  const value = Number(trimmed);
+  if (!Number.isInteger(value) || value < min || value > max) {
+    throw new Error(`${flagName} must be an integer between ${min} and ${max} (got ${value})`);
+  }
+  return value;
+}
+
+/**
+ * Parse CLI arguments for run-jest-isolated.mjs.
+ * Runner-only flags (`--min-test-files`, `--concurrency`) are consumed here and never
+ * forwarded to Jest. Default concurrency is strictly 1 until parallel runs are qualified.
+ *
+ * @param {string[]} argv arguments after script path (e.g. `process.argv.slice(2)`)
+ */
+export function parseArgs(argv) {
+  const separatorIndex = argv.indexOf('--');
+  const rawArgs = separatorIndex === -1
+    ? argv
+    : argv.slice(separatorIndex + 1);
+
+  let minTestFiles = 1;
+  let concurrency = 1;
+  const requestedArgs = [];
+
+  for (let i = 0; i < rawArgs.length; i += 1) {
+    const arg = rawArgs[i];
+    if (arg === '--min-test-files') {
+      minTestFiles = parseStrictIntOption('--min-test-files', rawArgs[i + 1], {
+        min: 1,
+        max: Number.MAX_SAFE_INTEGER,
+      });
+      i += 1;
+    } else if (arg.startsWith('--min-test-files=')) {
+      minTestFiles = parseStrictIntOption(
+        '--min-test-files',
+        arg.slice('--min-test-files='.length),
+        { min: 1, max: Number.MAX_SAFE_INTEGER },
+      );
+    } else if (arg === '--concurrency') {
+      concurrency = parseStrictIntOption('--concurrency', rawArgs[i + 1], {
+        min: 1,
+        max: MAX_CONCURRENCY,
+      });
+      i += 1;
+    } else if (arg.startsWith('--concurrency=')) {
+      concurrency = parseStrictIntOption(
+        '--concurrency',
+        arg.slice('--concurrency='.length),
+        { min: 1, max: MAX_CONCURRENCY },
+      );
+    } else {
+      requestedArgs.push(arg);
+    }
+  }
+
+  // Split the requested args into discovery args and per-file execution args.
+  // --outputFile is handled here: each per-file run writes its own report and the runner merges
+  // them (a shared --outputFile would be overwritten by every file, leaving only the last one).
+  const executionArgs = [];
+  let skipRequestedTestPaths = false;
+  let outputFile = null;
+  for (let i = 0; i < requestedArgs.length; i += 1) {
+    const arg = requestedArgs[i];
+    if (arg === '--runTestsByPath') {
+      skipRequestedTestPaths = true;
+      continue;
+    }
+    if (arg.startsWith('--runTestsByPath=')) continue;
+    if (skipRequestedTestPaths && !arg.startsWith('-')) continue;
+    skipRequestedTestPaths = false;
+    if (arg === '--outputFile') {
+      outputFile = requestedArgs[i + 1];
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith('--outputFile=')) {
+      outputFile = arg.slice('--outputFile='.length);
+      continue;
+    }
+    executionArgs.push(arg);
+  }
+
+  const wantsJson = executionArgs.includes('--json');
+  // Discovery sees every requested arg except --outputFile (it must not write the report).
+  const discoveryArgs = requestedArgs.filter((arg, i) => {
+    if (arg === '--outputFile' || arg.startsWith('--outputFile=')) return false;
+    return requestedArgs[i - 1] !== '--outputFile';
+  });
+
+  return {
+    minTestFiles,
+    concurrency,
+    requestedArgs,
+    executionArgs,
+    discoveryArgs,
+    outputFile,
+    wantsJson,
+  };
+}
+
+/**
+ * Partition discovered test files into parallel-safe and exclusive-serial lanes.
+ *
+ * @param {string[]} files
+ * @param {ReadonlyArray<RegExp | string>} [exclusivePatterns]
+ * @returns {{ parallelSafeFiles: string[], exclusiveSerialFiles: string[] }}
+ */
+export function partitionTestFiles(files, exclusivePatterns = DEFAULT_EXCLUSIVE_PATTERNS) {
+  const parallelSafeFiles = [];
+  const exclusiveSerialFiles = [];
+
+  for (const file of files) {
+    const normalized = String(file).replace(/\\/g, '/');
+    const isExclusive = exclusivePatterns.some((pattern) => {
+      if (pattern instanceof RegExp) return pattern.test(normalized);
+      if (typeof pattern === 'string') {
+        const normPattern = pattern.replace(/\\/g, '/');
+        return (
+          normalized === normPattern ||
+          normalized.endsWith(`/${normPattern}`) ||
+          normalized.endsWith(normPattern)
+        );
+      }
+      return false;
+    });
+    if (isExclusive) exclusiveSerialFiles.push(file);
+    else parallelSafeFiles.push(file);
+  }
+
+  return { parallelSafeFiles, exclusiveSerialFiles };
+}
+
+/**
+ * Refuse to create or drop worker databases on any non-local or production-like URL.
+ * Mirrors the safety invariant in `apps/api/test/support/disposable-postgres.ts`.
+ *
+ * @param {string} connectionString
+ */
+export function assertEphemeralPostgresUrl(connectionString) {
+  const parsed = new URL(connectionString);
+  if (parsed.protocol !== 'postgres:' && parsed.protocol !== 'postgresql:') {
+    throw new Error(`Refusing non-PostgreSQL protocol "${parsed.protocol}" for worker DB provisioning`);
+  }
+  const host = parsed.hostname;
+  if (host !== 'localhost' && host !== '127.0.0.1' && host !== '::1') {
+    throw new Error(`Refusing to provision worker databases on non-local host "${host}"`);
+  }
+  const lower = connectionString.toLowerCase();
+  for (const forbidden of FORBIDDEN_DB_SUBSTRINGS) {
+    if (lower.includes(forbidden)) {
+      throw new Error(`Refusing to provision worker databases against URL containing "${forbidden}"`);
+    }
   }
 }
-if (!Number.isInteger(minTestFiles) || minTestFiles < 1) {
-  console.error('run-jest-isolated: --min-test-files must be an integer >= 1');
-  process.exit(2);
+
+/**
+ * Swap the database component of a PostgreSQL connection string while preserving
+ * credentials, host, port, and query parameters.
+ *
+ * @param {string} connectionString
+ * @param {string} dbName
+ * @returns {string}
+ */
+export function withDatabaseName(connectionString, dbName) {
+  if (!SAFE_PG_IDENTIFIER.test(dbName)) {
+    throw new Error(`Unsafe PostgreSQL database identifier: ${JSON.stringify(dbName)}`);
+  }
+  const parsed = new URL(connectionString);
+  parsed.pathname = `/${dbName}`;
+  return parsed.toString();
 }
 
-// Split the requested args into discovery args and per-file execution args.
-// --outputFile is handled here: each per-file run writes its own report and the runner merges
-// them (a shared --outputFile would be overwritten by every file, leaving only the last one).
-const executionArgs = [];
-let skipRequestedTestPaths = false;
-let outputFile = null;
-for (let i = 0; i < requestedArgs.length; i += 1) {
-  const arg = requestedArgs[i];
-  if (arg === '--runTestsByPath') {
-    skipRequestedTestPaths = true;
-    continue;
-  }
-  if (arg.startsWith('--runTestsByPath=')) continue;
-  if (skipRequestedTestPaths && !arg.startsWith('-')) continue;
-  skipRequestedTestPaths = false;
-  if (arg === '--outputFile') {
-    outputFile = requestedArgs[i + 1];
-    i += 1;
-    continue;
-  }
-  if (arg.startsWith('--outputFile=')) {
-    outputFile = arg.slice('--outputFile='.length);
-    continue;
-  }
-  executionArgs.push(arg);
-}
-const wantsJson = executionArgs.includes('--json');
-// Discovery sees every requested arg except --outputFile (it must not write the report).
-const discoveryArgs = requestedArgs.filter((arg, i) => {
-  if (arg === '--outputFile' || arg.startsWith('--outputFile=')) return false;
-  return requestedArgs[i - 1] !== '--outputFile';
-});
+/**
+ * Build an isolated worker environment preserving both `DATABASE_URL` and `MUN0020_DB_URL`
+ * (rewritten to `workerDbName` when set) and preserving `MUN0021_PG_BASE_URL` disposable semantics.
+ *
+ * @param {NodeJS.ProcessEnv} baseEnv
+ * @param {string | null} workerDbName
+ * @returns {NodeJS.ProcessEnv}
+ */
+export function buildWorkerEnv(baseEnv, workerDbName) {
+  const env = { ...baseEnv };
+  if (!workerDbName) return env;
 
-function run(args, { captureStdout = false } = {}) {
+  if (baseEnv.DATABASE_URL) {
+    assertEphemeralPostgresUrl(baseEnv.DATABASE_URL);
+    env.DATABASE_URL = withDatabaseName(baseEnv.DATABASE_URL, workerDbName);
+  }
+  if (baseEnv.MUN0020_DB_URL) {
+    assertEphemeralPostgresUrl(baseEnv.MUN0020_DB_URL);
+    env.MUN0020_DB_URL = withDatabaseName(baseEnv.MUN0020_DB_URL, workerDbName);
+  }
+  return env;
+}
+
+/**
+ * Merge per-file Jest JSON reports in deterministic lexicographic `testFile` order,
+ * independent of parallel worker completion order.
+ *
+ * @param {Array<{ testFile: string, report: object }>} entries
+ */
+export function mergeOrderedReports(entries) {
+  if (entries.length === 0) return null;
+  const sorted = [...entries].sort((a, b) => (
+    a.testFile < b.testFile ? -1 : a.testFile > b.testFile ? 1 : 0
+  ));
+  return mergeJestReports(sorted.map((entry) => entry.report));
+}
+
+/**
+ * Verify that an exclusive serial spec did not leave behind un-restored repository mutations.
+ *
+ * @param {string | null} beforeStatus output of `git status --porcelain` before the spec
+ * @param {string | null} afterStatus output of `git status --porcelain` after the spec
+ * @param {string} testFile
+ * @returns {{ clean: boolean, message?: string }}
+ */
+export function verifyCleanWorkingTreeDelta(beforeStatus, afterStatus, testFile) {
+  if (beforeStatus === null || afterStatus === null) {
+    return { clean: true };
+  }
+  const beforeNorm = beforeStatus.trimEnd();
+  const afterNorm = afterStatus.trimEnd();
+  if (beforeNorm !== afterNorm) {
+    return {
+      clean: false,
+      message:
+        `working tree changed after exclusive spec ${testFile}; ` +
+        `expected clean restoration.\nBefore:\n${beforeNorm || '(clean)'}\nAfter:\n${afterNorm || '(clean)'}`,
+    };
+  }
+  return { clean: true };
+}
+
+function captureGitPorcelainStatus(cwd) {
+  const res = spawnSync('git', ['status', '--porcelain'], {
+    cwd,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  if (res.error || res.status !== 0) return null;
+  return res.stdout ?? '';
+}
+
+async function provisionWorkerDatabases(baseUrl, workerCount) {
+  assertEphemeralPostgresUrl(baseUrl);
+  const parsed = new URL(baseUrl);
+  const baseDbName = parsed.pathname.replace(/^\/+/, '');
+  if (!SAFE_PG_IDENTIFIER.test(baseDbName)) {
+    throw new Error(`Unsafe base PostgreSQL database identifier: ${JSON.stringify(baseDbName)}`);
+  }
+
+  const { default: pg } = await import('pg');
+  const { Client } = pg;
+  const adminUrl = withDatabaseName(baseUrl, 'postgres');
+  const client = new Client({ connectionString: adminUrl });
+  await client.connect();
+
+  const created = [];
+  try {
+    for (let k = 1; k <= workerCount; k += 1) {
+      const workerDb = `${baseDbName}_w${k}`;
+      await client.query(
+        'SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()',
+        [workerDb],
+      );
+      await client.query(`DROP DATABASE IF EXISTS "${workerDb}"`);
+      await client.query(`CREATE DATABASE "${workerDb}" TEMPLATE "${baseDbName}"`);
+      created.push(workerDb);
+    }
+    return created;
+  } catch (error) {
+    for (const workerDb of created) {
+      try {
+        await client.query(
+          'SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()',
+          [workerDb],
+        );
+        await client.query(`DROP DATABASE IF EXISTS "${workerDb}"`);
+      } catch {
+        // Best-effort rollback of partially created worker DBs before rethrowing.
+      }
+    }
+    throw error;
+  } finally {
+    await client.end();
+  }
+}
+
+async function dropWorkerDatabases(baseUrl, workerDbNames) {
+  if (!baseUrl || workerDbNames.length === 0) return;
+  assertEphemeralPostgresUrl(baseUrl);
+  const { default: pg } = await import('pg');
+  const { Client } = pg;
+  const adminUrl = withDatabaseName(baseUrl, 'postgres');
+  const client = new Client({ connectionString: adminUrl });
+  await client.connect();
+  const failures = [];
+  try {
+    for (const workerDb of workerDbNames) {
+      try {
+        await client.query(
+          'SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()',
+          [workerDb],
+        );
+        await client.query(`DROP DATABASE IF EXISTS "${workerDb}"`);
+      } catch (error) {
+        failures.push(`${workerDb}: ${error.message}`);
+      }
+    }
+  } finally {
+    await client.end();
+  }
+  if (failures.length > 0) {
+    throw new Error(`failed to drop worker databases: ${failures.join('; ')}`);
+  }
+}
+
+function runJest(args, { captureStdout = false, env = process.env } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [jestCli, ...args], {
       cwd: apiRoot,
       stdio: captureStdout ? ['ignore', 'pipe', 'inherit'] : 'inherit',
-      env: process.env,
+      env,
     });
     let stdout = '';
-    if (captureStdout) child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk; });
+    if (captureStdout) child.stdout.setEncoding('utf8').on('data', (chunk) => { stdout += chunk; });
     child.once('error', reject);
     child.once('close', (code, signal) => resolve({ code, signal, stdout }));
   });
 }
 
-const discovery = await run(['--listTests', '--runInBand', ...discoveryArgs], { captureStdout: true });
-if (discovery.code !== 0) process.exit(discovery.code ?? 1);
-
-let testFiles;
-try {
-  testFiles = parseListTests(discovery.stdout);
-  assertEnoughTestFiles(testFiles, minTestFiles);
-} catch (error) {
-  console.error(`run-jest-isolated: ${error.message}`);
-  process.exit(1);
-}
-console.error(`run-jest-isolated: ${testFiles.length} test files discovered (minimum ${minTestFiles})`);
-
-let failed = false;
-const reportDir = outputFile && wantsJson ? mkdtempSync(path.join(tmpdir(), 'jest-isolated-')) : null;
-const reports = [];
-
-for (const [index, testFile] of testFiles.entries()) {
+async function runSingleTestFile(testFile, index, { executionArgs, reportDir, env }) {
   const fileArgs = ['--runInBand', '--runTestsByPath', testFile, ...executionArgs];
   const reportPath = reportDir ? path.join(reportDir, `${index}.json`) : null;
   if (reportPath) fileArgs.push('--outputFile', reportPath);
-  const result = await run(fileArgs);
-  if (result.code !== 0) failed = true;
-  if (result.signal) failed = true;
+
+  const result = await runJest(fileArgs, { env });
+  let fileFailed = result.code !== 0 || Boolean(result.signal);
+  let report = null;
+
   if (reportPath) {
-    if (existsSync(reportPath)) reports.push(JSON.parse(readFileSync(reportPath, 'utf8')));
-    else failed = true; // jest crashed before writing its report
+    if (existsSync(reportPath)) {
+      report = JSON.parse(readFileSync(reportPath, 'utf8'));
+    } else {
+      fileFailed = true; // jest crashed before writing its report
+    }
   }
+
+  return { testFile, fileFailed, report };
 }
 
-if (outputFile && wantsJson) {
-  const target = path.resolve(apiRoot, outputFile);
-  mkdirSync(path.dirname(target), { recursive: true });
-  writeFileSync(target, `${JSON.stringify(mergeJestReports(reports))}\n`);
+export async function main(argv = process.argv.slice(2)) {
+  let parsed;
+  try {
+    parsed = parseArgs(argv);
+  } catch (error) {
+    console.error(`run-jest-isolated: ${error.message}`);
+    process.exit(2);
+  }
+
+  const {
+    minTestFiles,
+    concurrency,
+    executionArgs,
+    discoveryArgs,
+    outputFile,
+    wantsJson,
+  } = parsed;
+
+  const discovery = await runJest(['--listTests', '--runInBand', ...discoveryArgs], { captureStdout: true });
+  if (discovery.code !== 0) process.exit(discovery.code ?? 1);
+
+  let testFiles;
+  try {
+    testFiles = parseListTests(discovery.stdout);
+    assertEnoughTestFiles(testFiles, minTestFiles);
+  } catch (error) {
+    console.error(`run-jest-isolated: ${error.message}`);
+    process.exit(1);
+  }
+  console.error(
+    `run-jest-isolated: ${testFiles.length} test files discovered (minimum ${minTestFiles}, concurrency ${concurrency})`,
+  );
+
+  let failed = false;
+  const reportDir = outputFile && wantsJson ? mkdtempSync(path.join(tmpdir(), 'jest-isolated-')) : null;
+  const reportEntries = [];
+  let reportIndex = 0;
+
+  try {
+    if (concurrency === 1) {
+      // Exact existing serial execution path (zero regression).
+      for (const testFile of testFiles) {
+        const outcome = await runSingleTestFile(testFile, reportIndex++, {
+          executionArgs,
+          reportDir,
+          env: process.env,
+        });
+        if (outcome.fileFailed) failed = true;
+        if (outcome.report) reportEntries.push({ testFile: outcome.testFile, report: outcome.report });
+      }
+    } else {
+      const { parallelSafeFiles, exclusiveSerialFiles } = partitionTestFiles(testFiles);
+      console.error(
+        `run-jest-isolated: partitioned into ${parallelSafeFiles.length} parallel-safe and ` +
+          `${exclusiveSerialFiles.length} exclusive-serial test files`,
+      );
+
+      // Phase 1: Parallel-safe lane across up to N worker slots with per-worker disposable DBs.
+      if (parallelSafeFiles.length > 0) {
+        const workerCount = Math.min(concurrency, parallelSafeFiles.length);
+        const baseDbUrl = process.env.DATABASE_URL || process.env.MUN0020_DB_URL || null;
+        let workerDbNames = [];
+
+        if (baseDbUrl) {
+          workerDbNames = await provisionWorkerDatabases(baseDbUrl, workerCount);
+        }
+
+        let nextFileIdx = 0;
+        try {
+          const workers = Array.from({ length: workerCount }, (_, slot) => (async () => {
+            const workerDb = workerDbNames[slot] ?? null;
+            const workerEnv = buildWorkerEnv(process.env, workerDb);
+            for (;;) {
+              const current = nextFileIdx;
+              if (current >= parallelSafeFiles.length) break;
+              nextFileIdx += 1;
+              const testFile = parallelSafeFiles[current];
+              const idx = reportIndex++;
+              const outcome = await runSingleTestFile(testFile, idx, {
+                executionArgs,
+                reportDir,
+                env: workerEnv,
+              });
+              if (outcome.fileFailed) failed = true;
+              if (outcome.report) {
+                reportEntries.push({ testFile: outcome.testFile, report: outcome.report });
+              }
+            }
+          })());
+          await Promise.all(workers);
+        } finally {
+          if (baseDbUrl && workerDbNames.length > 0) {
+            await dropWorkerDatabases(baseDbUrl, workerDbNames);
+          }
+        }
+      }
+
+      // Phase 2: Exclusive serial lane (0 concurrent workers) with pre/post cleanliness checks.
+      for (const testFile of exclusiveSerialFiles) {
+        const beforeStatus = captureGitPorcelainStatus(apiRoot);
+        const outcome = await runSingleTestFile(testFile, reportIndex++, {
+          executionArgs,
+          reportDir,
+          env: process.env,
+        });
+        const afterStatus = captureGitPorcelainStatus(apiRoot);
+        const cleanliness = verifyCleanWorkingTreeDelta(beforeStatus, afterStatus, testFile);
+        if (!cleanliness.clean) {
+          console.error(`run-jest-isolated: ${cleanliness.message}`);
+          failed = true;
+        }
+        if (outcome.fileFailed) failed = true;
+        if (outcome.report) {
+          reportEntries.push({ testFile: outcome.testFile, report: outcome.report });
+        }
+      }
+    }
+
+    if (outputFile && wantsJson) {
+      const target = path.resolve(apiRoot, outputFile);
+      mkdirSync(path.dirname(target), { recursive: true });
+      writeFileSync(target, `${JSON.stringify(mergeOrderedReports(reportEntries))}\n`);
+    }
+  } finally {
+    if (reportDir) rmSync(reportDir, { recursive: true, force: true });
+  }
+
+  if (failed) process.exitCode = 1;
 }
 
-if (failed) process.exitCode = 1;
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) {
+  await main();
+}
