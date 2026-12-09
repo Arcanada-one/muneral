@@ -34,7 +34,7 @@ TREE_LOG_LINE = re.compile(
 )
 # Candidate identity for the complete, independently reviewable CI workflow.
 # Reuse remains false until a reviewer recomputes this from the whole workflow.
-QUALIFIED_WORKFLOW_SHA256 = "065a1918d23fe49d3b30a912a178b9ebe150c358e072e053731a0717cdc97e1a"
+QUALIFIED_WORKFLOW_SHA256 = "6d4f80d324ccf190f41ec2aa2fb0fad8953ce48cb768e740a6a4655f372234c1"
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):

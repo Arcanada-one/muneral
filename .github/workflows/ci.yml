@@ -139,7 +139,7 @@ jobs:
         id: build
         if: needs.tested-tree.outputs.reuse != 'true'
         continue-on-error: true
-        run: pnpm build
+        run: pnpm --filter @muneral/api build
       - name: Apply DB migrations
         if: needs.tested-tree.outputs.reuse != 'true'
         # Run from repo root — prisma.config.ts at root, schema at apps/api/prisma/schema.prisma
@@ -161,7 +161,7 @@ jobs:
           mkdir -p reports
           # No --bail: collect every failure into the JSON report.
           NODE_OPTIONS=--experimental-vm-modules \
-            pnpm --filter @muneral/api exec node scripts/run-jest-isolated.mjs --concurrency 10 --min-test-files 100 --json --outputFile ../../reports/jest.json
+            pnpm --filter @muneral/api exec node scripts/run-jest-isolated.mjs --concurrency 8 --min-test-files 100 --json --outputFile ../../reports/jest.json
         env:
           DATABASE_URL: postgresql://test:test@localhost:${{ job.services.postgres.ports['5432'] }}/muneral_test
           MUN0020_DB_URL: postgresql://test:test@localhost:${{ job.services.postgres.ports['5432'] }}/muneral_test
@@ -374,13 +374,18 @@ jobs:
             if [ "${types_rc}" -ne 0 ] || [ "${api_rc}" -ne 0 ]; then exit 1; fi
             exit 0
           } > reports/tsc.txt 2>&1
+      - name: Build web application
+        id: web_build
+        if: needs.tested-tree.outputs.reuse != 'true'
+        continue-on-error: true
+        run: pnpm --filter @muneral/web build
       - name: Vitest machine report
         id: vitest
         if: needs.tested-tree.outputs.reuse != 'true'
         continue-on-error: true
         run: |
           mkdir -p reports
-          pnpm --filter @muneral/web exec vitest run --reporter=json --outputFile ../../reports/vitest.json
+          pnpm --filter @muneral/web exec vitest run --reporter=default --reporter=json --outputFile ../../reports/vitest.json
       - name: Verify structure machine report
         id: verify_structure
         if: needs.tested-tree.outputs.reuse != 'true'
@@ -408,6 +413,7 @@ jobs:
           eslint=${{ steps.eslint.outcome }}
           build_types=${{ steps.build_types.outcome }}
           tsc=${{ steps.tsc.outcome }}
+          web_build=${{ steps.web_build.outcome }}
           vitest=${{ steps.vitest.outcome }}
           verify_structure=${{ steps.verify_structure.outcome }}
           EOF
