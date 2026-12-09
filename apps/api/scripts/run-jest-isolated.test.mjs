@@ -6,6 +6,7 @@ import {
   MAX_CONCURRENCY,
   assertEphemeralPostgresUrl,
   buildWorkerEnv,
+  executeIsolatedSuite,
   mergeOrderedReports,
   parseArgs,
   partitionTestFiles,
@@ -208,3 +209,294 @@ test('verifyCleanWorkingTreeDelta detects leftover mutations from exclusive spec
   assert.equal(dirty.clean, false);
   assert.match(dirty.message, /working tree changed after exclusive spec/);
 });
+
+test('verifyCleanWorkingTreeDelta fails closed when git status capture returns null', () => {
+  const testFile = '/repo/apps/api/test/migration.status-mutation.spec.ts';
+
+  const beforeNull = verifyCleanWorkingTreeDelta(null, '', testFile);
+  assert.equal(beforeNull.clean, false);
+  assert.match(beforeNull.message, /unable to verify working tree cleanliness/);
+  assert.match(beforeNull.message, /\(before\)/);
+
+  const afterNull = verifyCleanWorkingTreeDelta('', null, testFile);
+  assert.equal(afterNull.clean, false);
+  assert.match(afterNull.message, /unable to verify working tree cleanliness/);
+  assert.match(afterNull.message, /\(after\)/);
+
+  const bothNull = verifyCleanWorkingTreeDelta(null, null, testFile);
+  assert.equal(bothNull.clean, false);
+  assert.match(bothNull.message, /\(before and after\)/);
+});
+
+function createDeferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+test('C304 drain barrier: waits for in-flight sibling before DB drop and reportDir removal, latches stop, skips exclusive lane, preserves original error', async () => {
+  const events = [];
+  const worker2Started = createDeferred();
+  const releaseWorker2 = createDeferred();
+  const originalError = new Error('spawn jest ENOENT');
+  const loggedErrors = [];
+
+  const testFiles = [
+    '/repo/apps/api/src/a.spec.ts',
+    '/repo/apps/api/src/b.spec.ts',
+    '/repo/apps/api/src/c.spec.ts',
+    '/repo/apps/api/test/migration.status-mutation.spec.ts',
+  ];
+
+  let mergedWritten = false;
+
+  const suitePromise = executeIsolatedSuite({
+    testFiles,
+    concurrency: 2,
+    executionArgs: ['--json'],
+    reportDir: '/tmp/jest-isolated-c304-test',
+    outputFile: '../../reports/jest.json',
+    wantsJson: true,
+    env: {
+      DATABASE_URL: 'postgresql://test:test@localhost:5432/muneral_test',
+    },
+    deps: {
+      provisionWorkerDatabases: async (_baseUrl, count) => {
+        events.push(`provision:${count}`);
+        return Array.from({ length: count }, (_, i) => `muneral_test_w${i + 1}`);
+      },
+      runSingleTestFile: async (testFile) => {
+        events.push(`start:${pathBase(testFile)}`);
+        if (testFile.endsWith('/a.spec.ts')) {
+          // Wait until worker 2 has definitely entered its in-flight test before throwing.
+          await worker2Started.promise;
+          events.push('throw:a.spec.ts');
+          throw originalError;
+        }
+        if (testFile.endsWith('/b.spec.ts')) {
+          worker2Started.resolve();
+          await releaseWorker2.promise;
+          events.push('settle:b.spec.ts');
+          return {
+            testFile,
+            fileFailed: false,
+            report: { numTotalTests: 1, numFailedTests: 0, success: true, startTime: 10, testResults: [{ name: testFile }] },
+          };
+        }
+        throw new Error(`unexpected test file scheduled after stop latch: ${testFile}`);
+      },
+      dropWorkerDatabases: async (_baseUrl, dbs) => {
+        events.push(`drop:${dbs.join(',')}`);
+      },
+      removeReportDir: (dir) => {
+        events.push(`rm:${dir}`);
+      },
+      writeMergedReport: () => {
+        mergedWritten = true;
+        events.push('writeMergedReport');
+      },
+      captureGitPorcelainStatus: () => {
+        events.push('gitStatus');
+        return '';
+      },
+      logger: { error: (msg) => loggedErrors.push(msg) },
+    },
+  });
+
+  // Ensure worker 2 is running and worker 1 has already thrown its infrastructure error.
+  await worker2Started.promise;
+  await new Promise((r) => setTimeout(r, 25));
+
+  // Before worker 2 settles, neither DB cleanup nor reportDir deletion may begin,
+  // and neither queued c.spec.ts nor exclusive migration.status-mutation.spec.ts may start.
+  assert.equal(events.includes('throw:a.spec.ts'), true);
+  assert.equal(events.some((e) => e.startsWith('drop:')), false, 'DB cleanup started before sibling settled');
+  assert.equal(events.some((e) => e.startsWith('rm:')), false, 'reportDir removed before sibling settled');
+  assert.equal(events.includes('start:c.spec.ts'), false, 'queued file assigned after fatalError latch');
+  assert.equal(events.includes('start:migration.status-mutation.spec.ts'), false, 'exclusive lane started early');
+
+  // Now allow worker 2 to finish.
+  releaseWorker2.resolve();
+  const result = await suitePromise;
+
+  assert.equal(result.failed, true);
+  assert.equal(result.fatalError, originalError);
+  assert.deepEqual(result.cleanupErrors, []);
+  assert.equal(mergedWritten, false, 'must not emit aggregate report after infrastructure failure');
+  assert.equal(events.includes('start:c.spec.ts'), false, 'queued file must never start after stop latch');
+  assert.equal(events.includes('start:migration.status-mutation.spec.ts'), false, 'exclusive lane must never run');
+  assert.equal(events.includes('gitStatus'), false, 'exclusive lane cleanliness check must never run');
+
+  const settleIdx = events.indexOf('settle:b.spec.ts');
+  const dropIdx = events.indexOf('drop:muneral_test_w1,muneral_test_w2');
+  const rmIdx = events.indexOf('rm:/tmp/jest-isolated-c304-test');
+  assert.ok(settleIdx !== -1 && dropIdx !== -1 && rmIdx !== -1, `missing expected lifecycle events: ${JSON.stringify(events)}`);
+  assert.ok(settleIdx < dropIdx, `expected sibling settle before DB drop, got ${JSON.stringify(events)}`);
+  assert.ok(dropIdx < rmIdx, `expected DB drop before reportDir removal, got ${JSON.stringify(events)}`);
+});
+
+test('C304 error preservation: cleanup errors are reported separately and never mask original fatalError', async () => {
+  const originalError = new SyntaxError('Unexpected end of JSON input');
+  const dbCleanupError = new Error('connection terminated unexpectedly during DROP DATABASE');
+  const dirCleanupError = new Error('EBUSY removing reportDir');
+  const loggedErrors = [];
+
+  const result = await executeIsolatedSuite({
+    testFiles: ['/repo/apps/api/src/a.spec.ts', '/repo/apps/api/src/b.spec.ts'],
+    concurrency: 2,
+    executionArgs: ['--json'],
+    reportDir: '/tmp/jest-isolated-c304-cleanup',
+    outputFile: '../../reports/jest.json',
+    wantsJson: true,
+    env: {
+      DATABASE_URL: 'postgresql://test:test@localhost:5432/muneral_test',
+    },
+    deps: {
+      provisionWorkerDatabases: async () => ['muneral_test_w1', 'muneral_test_w2'],
+      runSingleTestFile: async (testFile) => {
+        if (testFile.endsWith('/a.spec.ts')) throw originalError;
+        return { testFile, fileFailed: false, report: null };
+      },
+      dropWorkerDatabases: async () => {
+        throw dbCleanupError;
+      },
+      removeReportDir: () => {
+        throw dirCleanupError;
+      },
+      writeMergedReport: () => {
+        throw new Error('should not write merged report');
+      },
+      logger: { error: (msg) => loggedErrors.push(msg) },
+    },
+  });
+
+  assert.equal(result.failed, true);
+  assert.equal(result.fatalError, originalError);
+  assert.deepEqual(result.cleanupErrors, [dbCleanupError, dirCleanupError]);
+  assert.equal(loggedErrors.some((m) => m.includes(dbCleanupError.message)), true);
+  assert.equal(loggedErrors.some((m) => m.includes(dirCleanupError.message)), true);
+});
+
+test('positive normal parallel drain preserves ordinary failed-test reporting and runs exclusive lane after DB drop', async () => {
+  const events = [];
+  let mergedEntries = null;
+
+  const result = await executeIsolatedSuite({
+    testFiles: [
+      '/repo/apps/api/src/a.spec.ts',
+      '/repo/apps/api/src/b.spec.ts',
+      '/repo/apps/api/test/migration.status-mutation.spec.ts',
+    ],
+    concurrency: 2,
+    executionArgs: ['--json'],
+    reportDir: '/tmp/jest-isolated-normal',
+    outputFile: '../../reports/jest.json',
+    wantsJson: true,
+    env: {
+      DATABASE_URL: 'postgresql://test:test@localhost:5432/muneral_test',
+    },
+    deps: {
+      provisionWorkerDatabases: async (_baseUrl, count) => {
+        events.push(`provision:${count}`);
+        return ['muneral_test_w1', 'muneral_test_w2'];
+      },
+      runSingleTestFile: async (testFile) => {
+        events.push(`run:${pathBase(testFile)}`);
+        const isOrdinaryFailure = testFile.endsWith('/b.spec.ts');
+        return {
+          testFile,
+          fileFailed: isOrdinaryFailure,
+          report: {
+            numTotalTests: 1,
+            numFailedTests: isOrdinaryFailure ? 1 : 0,
+            success: !isOrdinaryFailure,
+            startTime: 10,
+            testResults: [{ name: testFile }],
+          },
+        };
+      },
+      dropWorkerDatabases: async () => {
+        events.push('drop');
+      },
+      captureGitPorcelainStatus: () => '',
+      writeMergedReport: (_outputFile, entries) => {
+        mergedEntries = entries;
+        events.push('writeMergedReport');
+      },
+      removeReportDir: () => {
+        events.push('rm');
+      },
+      logger: { error: () => {} },
+    },
+  });
+
+  assert.equal(result.failed, true, 'ordinary Jest test failure must mark run failed');
+  assert.equal(result.fatalError, null, 'ordinary Jest test failure is not an infrastructure fatalError');
+  assert.deepEqual(result.cleanupErrors, []);
+  assert.equal(mergedEntries.length, 3);
+  assert.ok(events.indexOf('drop') < events.indexOf('run:migration.status-mutation.spec.ts'));
+  assert.ok(events.indexOf('writeMergedReport') < events.indexOf('rm'));
+});
+
+test('serial default (concurrency 1) executes sequentially without worker DB provisioning', async () => {
+  const events = [];
+  let mergedEntries = null;
+
+  const result = await executeIsolatedSuite({
+    testFiles: [
+      '/repo/apps/api/src/a.spec.ts',
+      '/repo/apps/api/test/migration.status-mutation.spec.ts',
+    ],
+    concurrency: 1,
+    executionArgs: ['--json'],
+    reportDir: '/tmp/jest-isolated-serial',
+    outputFile: '../../reports/jest.json',
+    wantsJson: true,
+    env: {
+      DATABASE_URL: 'postgresql://test:test@localhost:5432/muneral_test',
+    },
+    deps: {
+      provisionWorkerDatabases: async () => {
+        throw new Error('serial mode must not provision worker DBs');
+      },
+      dropWorkerDatabases: async () => {
+        throw new Error('serial mode must not drop worker DBs');
+      },
+      runSingleTestFile: async (testFile) => {
+        events.push(`run:${pathBase(testFile)}`);
+        return {
+          testFile,
+          fileFailed: false,
+          report: { numTotalTests: 1, numFailedTests: 0, success: true, startTime: 5, testResults: [{ name: testFile }] },
+        };
+      },
+      writeMergedReport: (_outputFile, entries) => {
+        mergedEntries = entries;
+        events.push('writeMergedReport');
+      },
+      removeReportDir: () => {
+        events.push('rm');
+      },
+      logger: { error: () => {} },
+    },
+  });
+
+  assert.equal(result.failed, false);
+  assert.equal(result.fatalError, null);
+  assert.deepEqual(result.cleanupErrors, []);
+  assert.equal(mergedEntries.length, 2);
+  assert.deepEqual(events, [
+    'run:a.spec.ts',
+    'run:migration.status-mutation.spec.ts',
+    'writeMergedReport',
+    'rm',
+  ]);
+});
+
+function pathBase(filePath) {
+  return filePath.split('/').pop();
+}

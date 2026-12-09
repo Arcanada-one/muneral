@@ -254,8 +254,21 @@ export function mergeOrderedReports(entries) {
  * @returns {{ clean: boolean, message?: string }}
  */
 export function verifyCleanWorkingTreeDelta(beforeStatus, afterStatus, testFile) {
-  if (beforeStatus === null || afterStatus === null) {
-    return { clean: true };
+  if (
+    beforeStatus === null ||
+    afterStatus === null ||
+    typeof beforeStatus !== 'string' ||
+    typeof afterStatus !== 'string'
+  ) {
+    const missing = [];
+    if (beforeStatus === null || typeof beforeStatus !== 'string') missing.push('before');
+    if (afterStatus === null || typeof afterStatus !== 'string') missing.push('after');
+    return {
+      clean: false,
+      message:
+        `unable to verify working tree cleanliness for exclusive spec ${testFile}: ` +
+        `git status capture failed (${missing.join(' and ')}).`,
+    };
   }
   const beforeNorm = beforeStatus.trimEnd();
   const afterNorm = afterStatus.trimEnd();
@@ -296,6 +309,12 @@ async function provisionWorkerDatabases(baseUrl, workerCount) {
 
   const created = [];
   try {
+    // Terminate lingering idle backends on the ephemeral template DB so
+    // CREATE DATABASE ... TEMPLATE never throws SQLSTATE 55006.
+    await client.query(
+      'SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()',
+      [baseDbName],
+    );
     for (let k = 1; k <= workerCount; k += 1) {
       const workerDb = `${baseDbName}_w${k}`;
       await client.query(
@@ -328,6 +347,19 @@ async function provisionWorkerDatabases(baseUrl, workerCount) {
 async function dropWorkerDatabases(baseUrl, workerDbNames) {
   if (!baseUrl || workerDbNames.length === 0) return;
   assertEphemeralPostgresUrl(baseUrl);
+  const parsed = new URL(baseUrl);
+  const baseDbName = parsed.pathname.replace(/^\/+/, '');
+  if (!SAFE_PG_IDENTIFIER.test(baseDbName)) {
+    throw new Error(`Unsafe base PostgreSQL database identifier: ${JSON.stringify(baseDbName)}`);
+  }
+  const ownedWorkerPattern = new RegExp(`^${baseDbName}_w[1-9]\\d*$`);
+  for (const workerDb of workerDbNames) {
+    if (!SAFE_PG_IDENTIFIER.test(workerDb) || !ownedWorkerPattern.test(workerDb)) {
+      throw new Error(
+        `Refusing to drop non-worker database ${JSON.stringify(workerDb)} for base ${JSON.stringify(baseDbName)}`,
+      );
+    }
+  }
   const { default: pg } = await import('pg');
   const { Client } = pg;
   const adminUrl = withDatabaseName(baseUrl, 'postgres');
@@ -388,6 +420,205 @@ async function runSingleTestFile(testFile, index, { executionArgs, reportDir, en
   return { testFile, fileFailed, report };
 }
 
+function writeMergedReportFile(outputFile, reportEntries) {
+  const target = path.resolve(apiRoot, outputFile);
+  mkdirSync(path.dirname(target), { recursive: true });
+  writeFileSync(target, `${JSON.stringify(mergeOrderedReports(reportEntries))}\n`);
+}
+
+function removeReportDirDefault(reportDir) {
+  rmSync(reportDir, { recursive: true, force: true });
+}
+
+/**
+ * Execute discovered test files in either serial (`concurrency === 1`) or partitioned
+ * parallel + exclusive-serial mode (`concurrency > 1`).
+ *
+ * On any exceptional infrastructure error (e.g., spawn failure, corrupt JSON report, DB
+ * provisioning error), latches `fatalError`, immediately stops assigning queued files,
+ * waits for every started worker and its owned child process to settle before dropping
+ * disposable worker databases or deleting `reportDir`, skips the exclusive serial lane
+ * and aggregate report emission, and reports any cleanup errors separately without
+ * masking the original `fatalError`.
+ */
+export async function executeIsolatedSuite({
+  testFiles,
+  concurrency,
+  executionArgs,
+  reportDir,
+  outputFile,
+  wantsJson,
+  env = process.env,
+  deps = {},
+}) {
+  const runFile = deps.runSingleTestFile ?? runSingleTestFile;
+  const provisionDbs = deps.provisionWorkerDatabases ?? provisionWorkerDatabases;
+  const dropDbs = deps.dropWorkerDatabases ?? dropWorkerDatabases;
+  const captureGitStatus = deps.captureGitPorcelainStatus ?? captureGitPorcelainStatus;
+  const removeReportDir = deps.removeReportDir ?? removeReportDirDefault;
+  const writeMergedReport = deps.writeMergedReport ?? writeMergedReportFile;
+  const logger = deps.logger ?? console;
+
+  let failed = false;
+  let fatalError = null;
+  const secondaryErrors = [];
+  const cleanupErrors = [];
+  const reportEntries = [];
+  let reportIndex = 0;
+
+  try {
+    if (concurrency === 1) {
+      // Exact existing serial execution path (zero regression).
+      for (const testFile of testFiles) {
+        const outcome = await runFile(testFile, reportIndex++, {
+          executionArgs,
+          reportDir,
+          env,
+        });
+        if (outcome.fileFailed) failed = true;
+        if (outcome.report) reportEntries.push({ testFile: outcome.testFile, report: outcome.report });
+      }
+    } else {
+      const { parallelSafeFiles, exclusiveSerialFiles } = partitionTestFiles(testFiles);
+      logger.error(
+        `run-jest-isolated: partitioned into ${parallelSafeFiles.length} parallel-safe and ` +
+          `${exclusiveSerialFiles.length} exclusive-serial test files`,
+      );
+
+      // Phase 1: Parallel-safe lane across up to N worker slots with per-worker disposable DBs.
+      if (parallelSafeFiles.length > 0) {
+        const workerCount = Math.min(concurrency, parallelSafeFiles.length);
+        const baseDbUrl = env.DATABASE_URL || env.MUN0020_DB_URL || null;
+        let workerDbNames = [];
+
+        if (baseDbUrl) {
+          workerDbNames = await provisionDbs(baseDbUrl, workerCount);
+        }
+
+        let nextFileIdx = 0;
+        try {
+          const workers = Array.from({ length: workerCount }, (_, slot) => (async () => {
+            try {
+              const workerDb = workerDbNames[slot] ?? null;
+              const workerEnv = buildWorkerEnv(env, workerDb);
+              for (;;) {
+                if (fatalError !== null) break;
+                const current = nextFileIdx;
+                if (current >= parallelSafeFiles.length) break;
+                nextFileIdx += 1;
+                const testFile = parallelSafeFiles[current];
+                const idx = reportIndex++;
+                const outcome = await runFile(testFile, idx, {
+                  executionArgs,
+                  reportDir,
+                  env: workerEnv,
+                });
+                if (outcome.fileFailed) failed = true;
+                if (outcome.report) {
+                  reportEntries.push({ testFile: outcome.testFile, report: outcome.report });
+                }
+              }
+            } catch (error) {
+              if (fatalError === null) {
+                fatalError = error;
+              } else {
+                secondaryErrors.push(error);
+              }
+            }
+          })());
+
+          // Drain barrier: wait for every started worker and its owned Jest child to settle
+          // before dropping disposable worker databases or deleting reportDir.
+          const settled = await Promise.allSettled(workers);
+          for (const outcome of settled) {
+            if (outcome.status === 'rejected') {
+              if (fatalError === null) {
+                fatalError = outcome.reason;
+              } else {
+                secondaryErrors.push(outcome.reason);
+              }
+            }
+          }
+        } finally {
+          if (baseDbUrl && workerDbNames.length > 0) {
+            try {
+              await dropDbs(baseDbUrl, workerDbNames);
+            } catch (cleanupError) {
+              cleanupErrors.push(cleanupError);
+              logger.error(
+                `run-jest-isolated: cleanup error dropping worker databases: ${cleanupError.message}`,
+              );
+            }
+          }
+        }
+      }
+
+      // After an infrastructure or DB cleanup failure, never enter the exclusive serial lane
+      // and never emit an aggregate report.
+      if (fatalError === null && cleanupErrors.length === 0) {
+        // Phase 2: Exclusive serial lane (0 concurrent workers) with pre/post cleanliness checks.
+        for (const testFile of exclusiveSerialFiles) {
+          const beforeStatus = captureGitStatus(apiRoot);
+          const outcome = await runFile(testFile, reportIndex++, {
+            executionArgs,
+            reportDir,
+            env,
+          });
+          const afterStatus = captureGitStatus(apiRoot);
+          const cleanliness = verifyCleanWorkingTreeDelta(beforeStatus, afterStatus, testFile);
+          if (!cleanliness.clean) {
+            logger.error(`run-jest-isolated: ${cleanliness.message}`);
+            failed = true;
+          }
+          if (outcome.fileFailed) failed = true;
+          if (outcome.report) {
+            reportEntries.push({ testFile: outcome.testFile, report: outcome.report });
+          }
+        }
+      }
+    }
+
+    if (fatalError === null && cleanupErrors.length === 0 && outputFile && wantsJson) {
+      writeMergedReport(outputFile, reportEntries);
+    }
+  } catch (error) {
+    if (fatalError === null) {
+      fatalError = error;
+    } else {
+      secondaryErrors.push(error);
+    }
+  } finally {
+    if (reportDir) {
+      try {
+        removeReportDir(reportDir);
+      } catch (cleanupError) {
+        cleanupErrors.push(cleanupError);
+        logger.error(
+          `run-jest-isolated: cleanup error removing report directory ${reportDir}: ${cleanupError.message}`,
+        );
+      }
+    }
+  }
+
+  for (const extraError of secondaryErrors) {
+    logger.error(
+      `run-jest-isolated: additional worker infrastructure error: ${extraError?.message ?? extraError}`,
+    );
+  }
+
+  if (fatalError !== null || cleanupErrors.length > 0) {
+    failed = true;
+  }
+
+  return {
+    failed,
+    fatalError,
+    cleanupErrors,
+    secondaryErrors,
+    reportEntries,
+  };
+}
+
 export async function main(argv = process.argv.slice(2)) {
   let parsed;
   try {
@@ -421,101 +652,31 @@ export async function main(argv = process.argv.slice(2)) {
     `run-jest-isolated: ${testFiles.length} test files discovered (minimum ${minTestFiles}, concurrency ${concurrency})`,
   );
 
-  let failed = false;
   const reportDir = outputFile && wantsJson ? mkdtempSync(path.join(tmpdir(), 'jest-isolated-')) : null;
-  const reportEntries = [];
-  let reportIndex = 0;
+  const result = await executeIsolatedSuite({
+    testFiles,
+    concurrency,
+    executionArgs,
+    reportDir,
+    outputFile,
+    wantsJson,
+    env: process.env,
+  });
 
-  try {
-    if (concurrency === 1) {
-      // Exact existing serial execution path (zero regression).
-      for (const testFile of testFiles) {
-        const outcome = await runSingleTestFile(testFile, reportIndex++, {
-          executionArgs,
-          reportDir,
-          env: process.env,
-        });
-        if (outcome.fileFailed) failed = true;
-        if (outcome.report) reportEntries.push({ testFile: outcome.testFile, report: outcome.report });
-      }
-    } else {
-      const { parallelSafeFiles, exclusiveSerialFiles } = partitionTestFiles(testFiles);
-      console.error(
-        `run-jest-isolated: partitioned into ${parallelSafeFiles.length} parallel-safe and ` +
-          `${exclusiveSerialFiles.length} exclusive-serial test files`,
-      );
-
-      // Phase 1: Parallel-safe lane across up to N worker slots with per-worker disposable DBs.
-      if (parallelSafeFiles.length > 0) {
-        const workerCount = Math.min(concurrency, parallelSafeFiles.length);
-        const baseDbUrl = process.env.DATABASE_URL || process.env.MUN0020_DB_URL || null;
-        let workerDbNames = [];
-
-        if (baseDbUrl) {
-          workerDbNames = await provisionWorkerDatabases(baseDbUrl, workerCount);
-        }
-
-        let nextFileIdx = 0;
-        try {
-          const workers = Array.from({ length: workerCount }, (_, slot) => (async () => {
-            const workerDb = workerDbNames[slot] ?? null;
-            const workerEnv = buildWorkerEnv(process.env, workerDb);
-            for (;;) {
-              const current = nextFileIdx;
-              if (current >= parallelSafeFiles.length) break;
-              nextFileIdx += 1;
-              const testFile = parallelSafeFiles[current];
-              const idx = reportIndex++;
-              const outcome = await runSingleTestFile(testFile, idx, {
-                executionArgs,
-                reportDir,
-                env: workerEnv,
-              });
-              if (outcome.fileFailed) failed = true;
-              if (outcome.report) {
-                reportEntries.push({ testFile: outcome.testFile, report: outcome.report });
-              }
-            }
-          })());
-          await Promise.all(workers);
-        } finally {
-          if (baseDbUrl && workerDbNames.length > 0) {
-            await dropWorkerDatabases(baseDbUrl, workerDbNames);
-          }
-        }
-      }
-
-      // Phase 2: Exclusive serial lane (0 concurrent workers) with pre/post cleanliness checks.
-      for (const testFile of exclusiveSerialFiles) {
-        const beforeStatus = captureGitPorcelainStatus(apiRoot);
-        const outcome = await runSingleTestFile(testFile, reportIndex++, {
-          executionArgs,
-          reportDir,
-          env: process.env,
-        });
-        const afterStatus = captureGitPorcelainStatus(apiRoot);
-        const cleanliness = verifyCleanWorkingTreeDelta(beforeStatus, afterStatus, testFile);
-        if (!cleanliness.clean) {
-          console.error(`run-jest-isolated: ${cleanliness.message}`);
-          failed = true;
-        }
-        if (outcome.fileFailed) failed = true;
-        if (outcome.report) {
-          reportEntries.push({ testFile: outcome.testFile, report: outcome.report });
-        }
-      }
-    }
-
-    if (outputFile && wantsJson) {
-      const target = path.resolve(apiRoot, outputFile);
-      mkdirSync(path.dirname(target), { recursive: true });
-      writeFileSync(target, `${JSON.stringify(mergeOrderedReports(reportEntries))}\n`);
-    }
-  } finally {
-    if (reportDir) rmSync(reportDir, { recursive: true, force: true });
+  if (result.fatalError) {
+    console.error(
+      `run-jest-isolated: fatal infrastructure error: ${result.fatalError.stack || result.fatalError.message}`,
+    );
+    process.exitCode = 1;
+    return;
   }
 
-  if (failed) process.exitCode = 1;
+  if (result.cleanupErrors.length > 0) {
+    process.exitCode = 1;
+    return;
+  }
+
+  if (result.failed) process.exitCode = 1;
 }
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
