@@ -105,6 +105,127 @@ jobs:
         run: mkdir -p reports
       - name: Confirm tested-tree reuse proof
         run: printf 'tested-tree reuse=%s tree=%s\n' '${{ needs.tested-tree.outputs.reuse }}' "$(git rev-parse 'HEAD^{tree}')"
+      - name: Enable corepack (pnpm@11.5.2 from packageManager field)
+        if: needs.tested-tree.outputs.reuse != 'true'
+        run: |
+          COREPACK_HOME="${RUNNER_TEMP}/corepack-bin"
+          mkdir -p "${COREPACK_HOME}"
+          corepack enable --install-directory "${COREPACK_HOME}"
+          echo "${COREPACK_HOME}" >> "${GITHUB_PATH}"
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020  # v7.0.0
+        if: needs.tested-tree.outputs.reuse != 'true'
+        with:
+          node-version: 26.13.0
+          # Self-hosted runners persist the local pnpm store on disk; skip the redundant
+          # ~591 MB remote GitHub Actions cache download/extract on every run (~29 s).
+          package-manager-cache: false
+      - name: Install dependencies
+        if: needs.tested-tree.outputs.reuse != 'true'
+        run: pnpm install --frozen-lockfile
+      # BATCH-004 machine reports: continue-on-error so one failure does not hide the rest.
+      # `collect` below is the sole step that turns prior check outcomes into a red job.
+      - name: Build shared types
+        id: build_types
+        if: needs.tested-tree.outputs.reuse != 'true'
+        continue-on-error: true
+        run: pnpm --filter @muneral/types build
+      - name: Generate Prisma client
+        if: needs.tested-tree.outputs.reuse != 'true'
+        # Run from repo root so prisma.config.ts (root) resolves apps/api/prisma/schema.prisma
+        run: pnpm exec prisma generate
+        env:
+          DATABASE_URL: postgresql://test:test@localhost:${{ job.services.postgres.ports['5432'] }}/muneral_test
+      - name: Build
+        id: build
+        if: needs.tested-tree.outputs.reuse != 'true'
+        continue-on-error: true
+        run: pnpm build
+      - name: Apply DB migrations
+        if: needs.tested-tree.outputs.reuse != 'true'
+        # Run from repo root — prisma.config.ts at root, schema at apps/api/prisma/schema.prisma
+        run: pnpm exec prisma migrate deploy
+        env:
+          DATABASE_URL: postgresql://test:test@localhost:${{ job.services.postgres.ports['5432'] }}/muneral_test
+      - name: Test semantic aggregate readback against disposable PostgreSQL
+        id: semantic_readback_db
+        if: needs.tested-tree.outputs.reuse != 'true'
+        continue-on-error: true
+        run: node apps/api/scripts/semantic-aggregate-readback.mjs
+        env:
+          DATABASE_URL: postgresql://test:test@localhost:${{ job.services.postgres.ports['5432'] }}/muneral_test
+      - name: Jest machine report
+        id: jest
+        if: needs.tested-tree.outputs.reuse != 'true'
+        continue-on-error: true
+        run: |
+          mkdir -p reports
+          # No --bail: collect every failure into the JSON report.
+          NODE_OPTIONS=--experimental-vm-modules \
+            pnpm --filter @muneral/api exec node scripts/run-jest-isolated.mjs --concurrency 10 --min-test-files 100 --json --outputFile ../../reports/jest.json
+        env:
+          DATABASE_URL: postgresql://test:test@localhost:${{ job.services.postgres.ports['5432'] }}/muneral_test
+          MUN0020_DB_URL: postgresql://test:test@localhost:${{ job.services.postgres.ports['5432'] }}/muneral_test
+      - name: Collect ErrorLedger
+        id: collect
+        if: always() && needs.tested-tree.outputs.reuse != 'true'
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          mkdir -p reports "${RUNNER_TEMP}/error-ledger"
+          cat > "${RUNNER_TEMP}/error-ledger/step-outcomes.txt" <<'EOF'
+          build_types=${{ steps.build_types.outcome }}
+          build=${{ steps.build.outcome }}
+          semantic_readback_db=${{ steps.semantic_readback_db.outcome }}
+          jest=${{ steps.jest.outcome }}
+          EOF
+          python3 - <<'PY' > "${RUNNER_TEMP}/error-ledger/run-meta.json"
+          import json
+          import os
+          print(json.dumps({
+            "repository": """${{ github.repository }}""",
+            "run_id": """${{ github.run_id }}""",
+            "run_attempt": """${{ github.run_attempt }}""",
+            "sha": """${{ github.sha }}""",
+            "ref": """${{ github.ref }}""",
+            "event_name": """${{ github.event_name }}""",
+            "head_ref": os.environ["HEAD_REF"],
+          }))
+          PY
+          summary_args=()
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            summary_args=(--summary-file "${GITHUB_STEP_SUMMARY}")
+          fi
+          python3 -I scripts/ci/collect-error-ledger.py \
+            --step-outcomes-file "${RUNNER_TEMP}/error-ledger/step-outcomes.txt" \
+            --run-meta-file "${RUNNER_TEMP}/error-ledger/run-meta.json" \
+            --out reports/error-ledger.json \
+            "${summary_args[@]}"
+      - name: Upload ErrorLedger artifact
+        if: always() && needs.tested-tree.outputs.reuse != 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: error-ledger-${{ github.sha }}
+          path: |
+            reports/error-ledger.json
+            reports/jest.json
+          if-no-files-found: warn
+
+  static-and-web-checks:
+    # DEPLOY-5MIN: non-Postgres checks (CI contract tests, ESLint, TypeScript, Vitest,
+    # structure verification) run in parallel with `lint-and-test` and gate `deploy-readiness`.
+    runs-on: [self-hosted, linux, ci-general]
+    needs: tested-tree
+    if: >-
+      always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (
+        github.event_name != 'pull_request' ||
+        startsWith(github.head_ref, 'integration/') ||
+        contains(github.event.pull_request.labels.*.name, 'ci:run')
+      )
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Prepare reports directory
+        if: needs.tested-tree.outputs.reuse != 'true'
+        run: mkdir -p reports
       - name: Run read-only CI contract tests in parallel
         id: contract_tests
         if: needs.tested-tree.outputs.reuse != 'true'
@@ -180,8 +301,6 @@ jobs:
         if: needs.tested-tree.outputs.reuse != 'true'
         with:
           node-version: 26.13.0
-          # Self-hosted runners persist the local pnpm store on disk; skip the redundant
-          # ~591 MB remote GitHub Actions cache download/extract on every run (~29 s).
           package-manager-cache: false
       - name: Test standalone browser stderr sanitizer
         id: sanitize_browser_stderr_test
@@ -232,10 +351,11 @@ jobs:
         run: pnpm --filter @muneral/types build
       - name: Generate Prisma client
         if: needs.tested-tree.outputs.reuse != 'true'
-        # Run from repo root so prisma.config.ts (root) resolves apps/api/prisma/schema.prisma
+        # prisma generate reads schema.prisma and does not open a DB connection;
+        # prisma.config.ts only requires DATABASE_URL to be defined.
         run: pnpm exec prisma generate
         env:
-          DATABASE_URL: postgresql://test:test@localhost:${{ job.services.postgres.ports['5432'] }}/muneral_test
+          DATABASE_URL: postgresql://placeholder:placeholder@localhost:5432/placeholder
       # tsc report MUST follow prisma generate — otherwise @prisma/client has no generated exports.
       - name: TypeScript machine report
         id: tsc
@@ -254,36 +374,6 @@ jobs:
             if [ "${types_rc}" -ne 0 ] || [ "${api_rc}" -ne 0 ]; then exit 1; fi
             exit 0
           } > reports/tsc.txt 2>&1
-      - name: Build
-        id: build
-        if: needs.tested-tree.outputs.reuse != 'true'
-        continue-on-error: true
-        run: pnpm build
-      - name: Apply DB migrations
-        if: needs.tested-tree.outputs.reuse != 'true'
-        # Run from repo root — prisma.config.ts at root, schema at apps/api/prisma/schema.prisma
-        run: pnpm exec prisma migrate deploy
-        env:
-          DATABASE_URL: postgresql://test:test@localhost:${{ job.services.postgres.ports['5432'] }}/muneral_test
-      - name: Test semantic aggregate readback against disposable PostgreSQL
-        id: semantic_readback_db
-        if: needs.tested-tree.outputs.reuse != 'true'
-        continue-on-error: true
-        run: node apps/api/scripts/semantic-aggregate-readback.mjs
-        env:
-          DATABASE_URL: postgresql://test:test@localhost:${{ job.services.postgres.ports['5432'] }}/muneral_test
-      - name: Jest machine report
-        id: jest
-        if: needs.tested-tree.outputs.reuse != 'true'
-        continue-on-error: true
-        run: |
-          mkdir -p reports
-          # No --bail: collect every failure into the JSON report.
-          NODE_OPTIONS=--experimental-vm-modules \
-            pnpm --filter @muneral/api exec node scripts/run-jest-isolated.mjs --concurrency 8 --min-test-files 100 --json --outputFile ../../reports/jest.json
-        env:
-          DATABASE_URL: postgresql://test:test@localhost:${{ job.services.postgres.ports['5432'] }}/muneral_test
-          MUN0020_DB_URL: postgresql://test:test@localhost:${{ job.services.postgres.ports['5432'] }}/muneral_test
       - name: Vitest machine report
         id: vitest
         if: needs.tested-tree.outputs.reuse != 'true'
@@ -316,11 +406,8 @@ jobs:
           canary_red_test=${{ steps.contract_tests.outputs.canary_red_test || steps.contract_tests.outcome }}
           sanitize_browser_stderr_test=${{ steps.sanitize_browser_stderr_test.outcome }}
           eslint=${{ steps.eslint.outcome }}
-          tsc=${{ steps.tsc.outcome }}
           build_types=${{ steps.build_types.outcome }}
-          build=${{ steps.build.outcome }}
-          semantic_readback_db=${{ steps.semantic_readback_db.outcome }}
-          jest=${{ steps.jest.outcome }}
+          tsc=${{ steps.tsc.outcome }}
           vitest=${{ steps.vitest.outcome }}
           verify_structure=${{ steps.verify_structure.outcome }}
           EOF
@@ -350,12 +437,11 @@ jobs:
         if: always() && needs.tested-tree.outputs.reuse != 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         with:
-          name: error-ledger-${{ github.sha }}
+          name: error-ledger-static-${{ github.sha }}
           path: |
             reports/error-ledger.json
             reports/eslint.json
             reports/tsc.txt
-            reports/jest.json
             reports/vitest.json
             reports/verify-structure.txt
           if-no-files-found: warn
@@ -556,7 +642,7 @@ jobs:
     # Keep the registered deploy.if byte-for-byte exact. This capability-free
     # aggregator is the conditional DAG edge: only an exact reuse proof or a
     # successful cold suite, plus every security gate, can reach the deploy job.
-    needs: [tested-tree, lint-and-test, secrets-gate, network-exposure, preflight-caller-contract]
+    needs: [tested-tree, lint-and-test, static-and-web-checks, secrets-gate, network-exposure, preflight-caller-contract]
     if: always() && github.ref == 'refs/heads/main' && github.event_name == 'push'
     # DEPLOY-5MIN: this 5-second, capability-free aggregator runs on the dedicated
     # deploy-gate pool (as secrets-gate does), so it never queues behind ci-general
@@ -569,6 +655,7 @@ jobs:
           TESTED_TREE_RESULT: ${{ needs.tested-tree.result }}
           TESTED_TREE_REUSE: ${{ needs.tested-tree.outputs.reuse }}
           LINT_AND_TEST_RESULT: ${{ needs.lint-and-test.result }}
+          STATIC_AND_WEB_CHECKS_RESULT: ${{ needs.static-and-web-checks.result }}
           SECRETS_GATE_RESULT: ${{ needs.secrets-gate.result }}
           NETWORK_EXPOSURE_RESULT: ${{ needs.network-exposure.result }}
           PREFLIGHT_CONTRACT_RESULT: ${{ needs.preflight-caller-contract.result }}
@@ -577,8 +664,10 @@ jobs:
           [ "$TESTED_TREE_RESULT" = success ]
           if [ "$TESTED_TREE_REUSE" = true ]; then
             [ "$LINT_AND_TEST_RESULT" = success ]
+            [ "$STATIC_AND_WEB_CHECKS_RESULT" = success ]
           else
             [ "$LINT_AND_TEST_RESULT" = success ]
+            [ "$STATIC_AND_WEB_CHECKS_RESULT" = success ]
           fi
           [ "$SECRETS_GATE_RESULT" = success ]
           [ "$NETWORK_EXPOSURE_RESULT" = success ]
