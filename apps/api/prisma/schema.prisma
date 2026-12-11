@@ -1095,3 +1095,72 @@ model TaskPlanHead {
 
   @@map("task_plan_heads")
 }
+
+// R2.5 (Arcana-Brain C334): authoritative concurrent reservation ledger.
+// Invariant enforced by DB CHECK budget_allocations_invariant:
+//   childAllocated + settledSpend + reservedExposure + unresolvedExposure <= authorizedLimit
+// All amounts are BIGINT minor units. Mutations go through
+// src/budget-ledger/budget-ledger.service.ts only (FOR UPDATE, post-lock clock_timestamp()).
+model BudgetAllocation {
+  id                 String   @id @db.Uuid
+  parentAllocationId String?  @map("parent_allocation_id") @db.Uuid
+  label              String   @db.VarChar(256)
+  authorizedLimit    BigInt   @map("authorized_limit")
+  childAllocated     BigInt   @default(0) @map("child_allocated")
+  settledSpend       BigInt   @default(0) @map("settled_spend")
+  reservedExposure   BigInt   @default(0) @map("reserved_exposure")
+  unresolvedExposure BigInt   @default(0) @map("unresolved_exposure")
+  version            Int      @default(1)
+  createdAt          DateTime @default(dbgenerated("clock_timestamp()")) @map("created_at") @db.Timestamptz()
+  updatedAt          DateTime @default(dbgenerated("clock_timestamp()")) @map("updated_at") @db.Timestamptz()
+
+  parent        BudgetAllocation?   @relation("BudgetAllocationChildren", fields: [parentAllocationId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "budget_allocations_parent_fkey")
+  children      BudgetAllocation[]  @relation("BudgetAllocationChildren")
+  reservations  BudgetReservation[]
+  ledgerEntries BudgetLedgerEntry[]
+
+  @@index([parentAllocationId], map: "idx_budget_allocations_parent")
+  @@map("budget_allocations")
+}
+
+/// status: reserved | settled | released | expired | unresolved (DB CHECK).
+model BudgetReservation {
+  id                       String    @id @db.Uuid
+  allocationId             String    @map("allocation_id") @db.Uuid
+  idempotencyKey           String    @map("idempotency_key") @db.VarChar(256)
+  reservedAmount           BigInt    @map("reserved_amount")
+  status                   String    @default("reserved") @db.VarChar(16)
+  providerCapEnforced      Boolean   @map("provider_cap_enforced")
+  expiresAt                DateTime  @map("expires_at") @db.Timestamptz()
+  settlementIdempotencyKey String?   @unique(map: "budget_reservations_settlement_idempotency_key") @map("settlement_idempotency_key") @db.VarChar(256)
+  settledAmount            BigInt?   @map("settled_amount")
+  settledAt                DateTime? @map("settled_at") @db.Timestamptz()
+  resolvedAt               DateTime? @map("resolved_at") @db.Timestamptz()
+  createdAt                DateTime  @default(dbgenerated("clock_timestamp()")) @map("created_at") @db.Timestamptz()
+  updatedAt                DateTime  @default(dbgenerated("clock_timestamp()")) @map("updated_at") @db.Timestamptz()
+
+  allocation    BudgetAllocation    @relation(fields: [allocationId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "budget_reservations_allocation_fkey")
+  ledgerEntries BudgetLedgerEntry[]
+
+  @@unique([allocationId, idempotencyKey], map: "budget_reservations_allocation_idempotency_key")
+  @@index([allocationId, status], map: "idx_budget_reservations_allocation_status")
+  @@map("budget_reservations")
+}
+
+/// Append-only (UPDATE/DELETE/TRUNCATE rejected by trigger).
+model BudgetLedgerEntry {
+  id                String   @id @db.Uuid
+  allocationId      String   @map("allocation_id") @db.Uuid
+  reservationId     String?  @map("reservation_id") @db.Uuid
+  entryType         String   @map("entry_type") @db.VarChar(32)
+  amount            BigInt
+  allocationVersion Int      @map("allocation_version")
+  createdAt         DateTime @default(dbgenerated("clock_timestamp()")) @map("created_at") @db.Timestamptz()
+
+  allocation  BudgetAllocation   @relation(fields: [allocationId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "budget_ledger_entries_allocation_fkey")
+  reservation BudgetReservation? @relation(fields: [reservationId], references: [id], onDelete: Restrict, onUpdate: Restrict, map: "budget_ledger_entries_reservation_fkey")
+
+  @@index([allocationId], map: "idx_budget_ledger_entries_allocation")
+  @@index([reservationId], map: "idx_budget_ledger_entries_reservation")
+  @@map("budget_ledger_entries")
+}
