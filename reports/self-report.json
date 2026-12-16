@@ -1,0 +1,274 @@
+{
+  "schema": "ProjectSelfReport/v1",
+  "project": "muneral",
+  "canon_revision": "r1",
+  "generated_at": "2026-12-16T20:42:00Z",
+  "commit": "66933f6d3d111f91b7de471ce2a009da7544a5b0",
+  "status": "active",
+  "autonomy": {
+    "target_level": "L7",
+    "demonstrated_level": "NOT_MEASURED",
+    "authorized_level_cap": "L2",
+    "certificate": null,
+    "certificate_expires_at": null
+  },
+  "goals": [
+    {
+      "id": "G1",
+      "statement": "Deliver ready Muneral items to verified production faster",
+      "metric": "ready_to_prod_lead_time_p50",
+      "target": "-25% vs initial baseline",
+      "horizon": "2027-Q1",
+      "progress": "NOT_MEASURED"
+    },
+    {
+      "id": "G2",
+      "statement": "Enforce review and evidence discipline on every completed item",
+      "metric": "reviewed_done_share",
+      "target": ">=95%",
+      "horizon": "2027-Q1",
+      "progress": "NOT_MEASURED"
+    },
+    {
+      "id": "G3",
+      "statement": "Eliminate misleading agent API failures (including short-UUID false 403s)",
+      "metric": "agent_api_false_403_and_error_rate",
+      "target": "0% false-403 on malformed UUIDs; <1% unexpected errors",
+      "horizon": "2027-Q1",
+      "progress": "H-Muneral-Brain-20261216-1 pinned in 58787dce-9fac-46dd-bb84-a915312bf5ad"
+    },
+    {
+      "id": "G4",
+      "statement": "Keep CI-to-production delivery within the 5-minute ecosystem ceiling",
+      "metric": "lead_time",
+      "target": "<=5 minutes",
+      "horizon": "2026-12-31",
+      "progress": "7.63 min (458 s on run 48748121537); H-Muneral-Brain-20261216-2 pinned in fb9798f1-49ab-4a64-9a6b-f2c4388445f9"
+    },
+    {
+      "id": "G5",
+      "statement": "Publish weekly measured self-reports and reach first independent L2 certificate",
+      "metric": "demonstrated_autonomy_level",
+      "target": "Weekly report <=7d; independent L2 certificate",
+      "horizon": "2027-Q1",
+      "progress": "First self-report v1 drafted 2026-12-16; certificate NOT_MEASURED"
+    }
+  ],
+  "metrics": [
+    {
+      "id": "ready_to_prod_lead_time_p50",
+      "group": "outcome",
+      "unit": "minutes",
+      "value": null,
+      "verdict": "NOT_MEASURED",
+      "reason": "Baseline collector over activity_log + CI deploy timestamps not yet wired",
+      "source": "Muneral activity_log + CI deploy read-back",
+      "measured_at": null,
+      "target": "-25% vs baseline"
+    },
+    {
+      "id": "reviewed_done_share",
+      "group": "outcome",
+      "unit": "%",
+      "value": null,
+      "verdict": "NOT_MEASURED",
+      "reason": "Weekly audit query over done transitions + CONTENT artifacts not yet wired",
+      "source": "Muneral activity_log + task artifacts",
+      "measured_at": null,
+      "target": 95
+    },
+    {
+      "id": "agent_api_false_403_and_error_rate",
+      "group": "reliability",
+      "unit": "%",
+      "value": null,
+      "verdict": "NOT_MEASURED",
+      "reason": "Production HTTP log aggregation not yet wired; 100% false-403 on malformed taskId confirmed statically in agent-task-scope.guard.ts:219-244",
+      "source": "muneral-api structured logs + unit/e2e probe",
+      "measured_at": "2026-12-16T08:40:00Z",
+      "target": 1
+    },
+    {
+      "id": "deployment_frequency",
+      "group": "delivery",
+      "unit": "count/week",
+      "value": 1,
+      "verdict": "MEASURED",
+      "source": "GitHub Actions CI & Deploy runs on main (run 48748121537 on 2026-12-11)",
+      "measured_at": "2026-12-16T08:45:00Z",
+      "target": 1
+    },
+    {
+      "id": "lead_time",
+      "group": "delivery",
+      "unit": "minutes",
+      "value": 7.63,
+      "verdict": "MEASURED",
+      "source": "GitHub Actions CI & Deploy run 48748121537 (08:48:10Z -> 08:55:48Z = 458 s; Jest step 323 s)",
+      "measured_at": "2026-12-11T08:55:48Z",
+      "target": 5
+    },
+    {
+      "id": "change_failure_rate",
+      "group": "delivery",
+      "unit": "%",
+      "value": null,
+      "verdict": "NOT_MEASURED",
+      "reason": "Structured incident-to-deploy correlation log not yet established",
+      "source": "ci.yml deploy log + incident records",
+      "measured_at": null,
+      "target": 10
+    },
+    {
+      "id": "time_to_restore",
+      "group": "delivery",
+      "unit": "minutes",
+      "value": null,
+      "verdict": "NOT_MEASURED",
+      "reason": "No measured incident-restore baseline recorded",
+      "source": "ops.arcanada.ai/events + incident records",
+      "measured_at": null,
+      "target": 30
+    },
+    {
+      "id": "availability",
+      "group": "reliability",
+      "unit": "%",
+      "value": null,
+      "verdict": "NOT_MEASURED",
+      "reason": "Point probe GET https://api.muneral.com/health returned HTTP 200 (v0.4.6, sha 5668399a) at 2026-12-16T20:41Z, but 30-day automated window monitor is not yet wired",
+      "source": "External availability monitor",
+      "measured_at": "2026-12-16T20:41:00Z",
+      "target": 99.5
+    },
+    {
+      "id": "api_latency_p95",
+      "group": "reliability",
+      "unit": "ms",
+      "value": null,
+      "verdict": "NOT_MEASURED",
+      "reason": "p95 request latency extractor on arcana-prd nginx/API logs not yet wired",
+      "source": "muneral-api / nginx request logs",
+      "measured_at": null,
+      "target": 250
+    },
+    {
+      "id": "tests_on_main",
+      "group": "quality",
+      "unit": "pass_pct",
+      "value": 100,
+      "verdict": "MEASURED",
+      "source": "GitHub Actions CI & Deploy run 48748121537 on 5668399a (all required jobs success; workflow-only commit 66933f6 did not trigger CI & Deploy)",
+      "measured_at": "2026-12-11T08:55:48Z",
+      "target": 100
+    },
+    {
+      "id": "open_defects_by_severity",
+      "group": "quality",
+      "unit": "count",
+      "value": null,
+      "verdict": "NOT_MEASURED",
+      "reason": "mun index returns HTTP 404 without MUN-0052 read grant for muneral-brain (own-key slice shows 22 non-done items)",
+      "source": "Muneral project munera (e1696c17-7d4d-4072-b1aa-015db9baa638)",
+      "measured_at": "2026-12-16T08:39:00Z",
+      "target": 0
+    },
+    {
+      "id": "security_alerts",
+      "group": "quality",
+      "unit": "count",
+      "value": 25,
+      "verdict": "MEASURED",
+      "source": "gh api repos/Arcanada-one/muneral/dependabot/alerts?state=open (1 critical, 13 high, 8 medium, 3 low; triaged at 65a0ddaa9c)",
+      "measured_at": "2026-12-16T08:45:00Z",
+      "target": 0
+    },
+    {
+      "id": "demonstrated_autonomy_level",
+      "group": "autonomy",
+      "unit": "level",
+      "value": null,
+      "verdict": "NOT_MEASURED",
+      "reason": "No independent ArcanadaAutonomy/v1 assessment certificate issued yet",
+      "source": "Assessment certificate registry",
+      "measured_at": null,
+      "target": "L2 first, staged to L7"
+    },
+    {
+      "id": "autonomy_share",
+      "group": "autonomy",
+      "unit": "%",
+      "value": null,
+      "verdict": "NOT_MEASURED",
+      "reason": "Commit/review autonomy attribution script not yet wired",
+      "source": "Git history + review records",
+      "measured_at": null,
+      "target": 80
+    },
+    {
+      "id": "self_heal_events",
+      "group": "autonomy",
+      "unit": "count",
+      "value": null,
+      "verdict": "NOT_MEASURED",
+      "reason": "ops.arcanada.ai/events query not yet wired",
+      "source": "ops.arcanada.ai/events",
+      "measured_at": null,
+      "target": null
+    },
+    {
+      "id": "monthly_cost",
+      "group": "cost",
+      "unit": "USD/month",
+      "value": null,
+      "verdict": "NOT_MEASURED",
+      "reason": "Shared arcana-prd host cost not yet attributed per container/service",
+      "source": "Billing / host allocation",
+      "measured_at": null,
+      "target": null
+    },
+    {
+      "id": "research_questions",
+      "group": "research",
+      "unit": "count",
+      "value": null,
+      "verdict": "N/A",
+      "reason": "Muneral is an operational engineering product, not a research program",
+      "source": "N/A",
+      "measured_at": null,
+      "target": null
+    }
+  ],
+  "incidents": [
+    {
+      "id": "INC-MUN-WEB-502",
+      "opened_at": "2026-10-29T00:00:00Z",
+      "closed_at": null,
+      "summary": "https://app.muneral.com returns HTTP/2 502 (muneral-web dormant behind compose profile web; MUN-0084 f392cb56; human operator UI deduplicated into Control Arcana my.arcanada.ai/work-items MUN-CTRL-01..05)"
+    },
+    {
+      "id": "INC-MUN-DEPLOY-5MIN",
+      "opened_at": "2026-12-11T08:55:48Z",
+      "closed_at": null,
+      "summary": "CI & Deploy run 48748121537 took 458 s (7.63 min > 5 min operator ceiling; Jest machine report 323 s), holding fa312ac1 in review; tracked by H-Muneral-Brain-20261216-2 (fb9798f1)"
+    }
+  ],
+  "not_measured": [
+    "ready_to_prod_lead_time_p50",
+    "reviewed_done_share",
+    "agent_api_false_403_and_error_rate (live prod logs)",
+    "change_failure_rate",
+    "time_to_restore",
+    "availability (30-day window)",
+    "api_latency_p95",
+    "open_defects_by_severity (missing MUN-0052 read grant)",
+    "demonstrated_autonomy_level",
+    "autonomy_share",
+    "self_heal_events",
+    "monthly_cost"
+  ],
+  "links": {
+    "canon": "https://github.com/Arcanada-one/muneral/blob/main/PROJECT-CANON.md",
+    "human_report": "https://github.com/Arcanada-one/muneral/blob/main/reports/SELF-REPORT.md"
+  }
+}

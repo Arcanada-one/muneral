@@ -4,6 +4,11 @@
 
 Muneral treats AI agents as first-class actors. The same REST API works for both humans and agents — every action is logged with `actor_type: human|agent` for a unified audit trail.
 
+## Project canon
+
+- Canon (goals, autonomy, path, reporting contract): [PROJECT-CANON.md](PROJECT-CANON.md)
+- Latest self-report: [reports/SELF-REPORT.md](reports/SELF-REPORT.md)
+
 ## Hierarchy
 
 ```
