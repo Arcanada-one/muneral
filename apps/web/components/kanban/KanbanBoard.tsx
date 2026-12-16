@@ -166,7 +166,7 @@ export function KanbanBoard({ projectId, wsSlug, projSlug }: KanbanBoardProps) {
     const apiUrl = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:3500';
     const client = createKanbanWsClient({
       apiUrl,
-      workspaceId: wsSlug,
+      projectId,
       accessToken,
       onEvent: (event) => {
         if (event.type === 'task:moved' || event.type === 'task:updated' || event.type === 'task:created') {
@@ -184,7 +184,7 @@ export function KanbanBoard({ projectId, wsSlug, projSlug }: KanbanBoardProps) {
       client.disconnect();
       wsClientRef.current = null;
     };
-  }, [accessToken, projectId, wsSlug, refetch]);
+  }, [accessToken, projectId, refetch]);
 
   // Polling fallback when WS is disconnected
   useEffect(() => {

@@ -1,14 +1,4 @@
-// MUN-0084 drift guard (PR-A, profile-gated). app.muneral.com is proxied by nginx to 127.0.0.1:3501;
-// for weeks nothing listened there and the edge answered 502 while every API check stayed green.
-// The claims below live outside TypeScript and a type-check cannot see them, so they are asserted
-// against the files:
-//   1. the compose stack defines muneral-web and publishes it on loopback 3501 ONLY;
-//   2. muneral-web sits under the `web` profile, so the broker's default build/up (no service
-//      argument, no --profile) neither builds nor starts it - merging changes nothing on production;
-//   3. muneral-api (the fleet task system) is untouched by the web bring-up;
-//   4. muneral-web has no env_file (the API .env holds database and signing secrets);
-//   5. the web image build receives the public API origin and starts next on 3501 as non-root.
-// There is deliberately NO assertion about a CI probe step: PR-A does not change any workflow.
+// Check the web image and deployment descriptors from the current source tree.
 
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -35,17 +25,16 @@ const apiService = serviceBlock('muneral-api');
 /** Service keys declared under `services:` (two-space indented, uncommented). */
 const declaredServices = [...compose.matchAll(/^ {2}([a-z][a-z0-9-]*):\s*$/gm)].map((m) => m[1]);
 
-describe('muneral-web deploy descriptors (MUN-0084 PR-A)', () => {
+describe('Muneral Web deployment', () => {
   it('publishes the web on loopback 3501 only', () => {
     expect(webService).toMatch(/"127\.0\.0\.1:3501:3501"/);
     expect(webService).not.toMatch(/"(0\.0\.0\.0:)?3501:3501"/);
   });
 
-  it('is under the web profile, so default build/up neither builds nor starts it', () => {
-    expect(webService).toMatch(/^ {4}profiles:\s*\[\s*web\s*\]\s*$/m);
-    // Without a profile the service would join the default set; muneral-api is the only one that does.
+  it('is in the default set, so the broker default build/up builds and starts it', () => {
+    expect(webService).not.toMatch(/^ {4}profiles:/m);
     const unprofiled = declaredServices.filter((s) => !/^ {4}profiles:/m.test(serviceBlock(s)));
-    expect(unprofiled).toEqual(['muneral-api']);
+    expect(unprofiled).toEqual(['muneral-api', 'muneral-web']);
   });
 
   it('leaves muneral-api unchanged: no profile, same build, port, env_file and healthcheck', () => {
@@ -59,8 +48,10 @@ describe('muneral-web deploy descriptors (MUN-0084 PR-A)', () => {
     expect(apiService).toMatch(/healthcheck:[\s\S]*http:\/\/127\.0\.0\.1:3500\/health/);
   });
 
-  it('does not hand the API env_file (database / signing secrets) to the web container', () => {
-    expect(webService).not.toMatch(/env_file/);
+  it('uses only the dedicated optional web runtime file', () => {
+    expect(webService).toMatch(/^ {4}env_file:\n {6}- path: \/etc\/muneral\/web-runtime\.env\n {8}required: false\n {4}restart:/m);
+    expect(webService).not.toMatch(/^ {4}environment:/m);
+    expect(apiService).not.toContain('/etc/muneral/web-runtime.env');
   });
 
   it('has a restart policy and an HTTP healthcheck on the served port', () => {

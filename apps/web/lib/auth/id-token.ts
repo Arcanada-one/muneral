@@ -1,7 +1,7 @@
 /**
  * Verification of an ID token against the issuer's published keys, with WebCrypto, as the client
- * assertion is signed. Only EdDSA over Ed25519 is accepted. The nonce is not checked here:
- * Auth.js alone holds the expected value and checks it.
+ * assertion is signed. Only EdDSA over Ed25519 is accepted. Auth.js checks the challenge
+ * nonce at sign-in. Refresh validation uses the original sign-in claims.
  *
  * Error messages name the failed check and never carry the token or a claim value.
  */
@@ -86,9 +86,54 @@ function decodeObject(part: string): Record<string, unknown> {
   throw new IdTokenRejected('malformed');
 }
 
+function checkRefreshClaims(
+  claims: Record<string, unknown>,
+  originalIdToken: string,
+  requestedAt: number,
+  now: number,
+  clientId: string,
+): void {
+  // The original token comes only from the verified sign-in in this server-side login.
+  // Its expiry does not govern the claims of a newly issued token.
+  const original = decodeObject(originalIdToken.split('.')[1]);
+  if (claims.iss !== original.iss || typeof claims.sub !== 'string' ||
+      !claims.sub || claims.sub !== original.sub) {
+    throw new IdTokenRejected('login identity');
+  }
+  const originalAudience = (Array.isArray(original.aud) ? original.aud : [original.aud]) as unknown[];
+  const audience = (Array.isArray(claims.aud) ? claims.aud : [claims.aud]) as unknown[];
+  const expectedAudience = new Set(originalAudience);
+  if (audience.length !== expectedAudience.size || new Set(audience).size !== audience.length ||
+      !audience.every((value) => typeof value === 'string' && expectedAudience.has(value))) {
+    throw new IdTokenRejected('login audience');
+  }
+  if (claims.azp !== original.azp ||
+      ((audience.length > 1 || claims.azp !== undefined) && claims.azp !== clientId)) {
+    throw new IdTokenRejected('authorized party');
+  }
+  if (typeof claims.iat !== 'number' || !Number.isFinite(claims.iat) ||
+      claims.iat < requestedAt - CLOCK_TOLERANCE_SECONDS ||
+      claims.iat > now + CLOCK_TOLERANCE_SECONDS) {
+    throw new IdTokenRejected('issued at');
+  }
+  if (claims.nonce !== undefined &&
+      (typeof claims.nonce !== 'string' || claims.nonce !== original.nonce)) {
+    throw new IdTokenRejected('login nonce');
+  }
+  if (claims.auth_time !== undefined &&
+      (typeof claims.auth_time !== 'number' || claims.auth_time !== original.auth_time)) {
+    throw new IdTokenRejected('authentication time');
+  }
+}
+
 export async function verifySignedIdToken(
   idToken: string,
-  expected: { jwksUri: string; issuer: string; audience: string },
+  expected: {
+    jwksUri: string;
+    issuer: string;
+    audience: string;
+    refresh?: { originalIdToken: string; requestedAt: number };
+  },
 ): Promise<void> {
   const parts = idToken.split('.');
   if (parts.length !== 3) throw new IdTokenRejected('malformed');
@@ -119,5 +164,9 @@ export async function verifySignedIdToken(
     (typeof claims.nbf !== 'number' || claims.nbf > now + CLOCK_TOLERANCE_SECONDS)
   ) {
     throw new IdTokenRejected('not yet valid');
+  }
+  if (expected.refresh) {
+    const { originalIdToken, requestedAt } = expected.refresh;
+    checkRefreshClaims(claims, originalIdToken, requestedAt, now, expected.audience);
   }
 }

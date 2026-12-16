@@ -6,10 +6,9 @@ import { TaskDetailSessionProvider } from '@/lib/api/task-detail-session';
 
 export function Providers({ children }: { children: React.ReactNode }) {
   return (
-    // Polls every 240 s independently of token expiry. The server renews a token in its last 60 s,
-    // so an idle page can hold an expired token for about 180 s between polls, including after a
-    // previous renewal. An API 401 can trigger a fresh session read. The socket is unmeasured.
-    <SessionProvider refetchInterval={240}>
+    // Poll within the server's 60-second renewal window. A foreground session read also
+    // catches up after a background tab has had its timers throttled.
+    <SessionProvider refetchInterval={30} refetchOnWindowFocus>
       <TaskDetailSessionProvider>
         {children}
         {process.env.NODE_ENV === 'development' && (
