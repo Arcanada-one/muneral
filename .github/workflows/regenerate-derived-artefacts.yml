@@ -220,7 +220,11 @@ jobs:
         if: steps.pr.outputs.skip == 'false'
         run: |
           set -euo pipefail
-          corepack enable
+          COREPACK_HOME="${RUNNER_TEMP}/corepack-bin"
+          mkdir -p "${COREPACK_HOME}"
+          corepack enable --install-directory "${COREPACK_HOME}"
+          export PATH="${COREPACK_HOME}:${PATH}"
+          echo "${COREPACK_HOME}" >> "$GITHUB_PATH"
           pnpm install --frozen-lockfile --ignore-scripts
           DATABASE_URL='postgresql://unused:unused@localhost:5432/unused' pnpm exec prisma generate
           pnpm build
