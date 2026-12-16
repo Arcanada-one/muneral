@@ -41,6 +41,7 @@ minimumReleaseAgeExclude:
   - esbuild@0.28.1
 
 overrides:
+  'cross-spawn@>=7.0.0 <7.1.0': '>=7.1.0 <8'
   seroval: 1.6.11
   # Per major line: minimatch@3 wants the CJS 1.x shape, and collapsing it into
   # 5.x breaks it with `expand is not a function` — measured, not feared.
