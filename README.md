@@ -22,8 +22,8 @@ With: checklists · dependency graphs · git refs · RBAC · full audit log
 | Layer | Technology |
 |-------|-----------|
 | Landing | PHP 8.4 + Tailwind CSS 4 + Alpine.js |
-| Dashboard | Next.js 15 + TypeScript + shadcn/ui |
-| API | NestJS + TypeORM + PostgreSQL |
+| Dashboard | Next.js 16 + TypeScript + shadcn/ui |
+| API | NestJS + Prisma 7 + PostgreSQL |
 | Queue | BullMQ (Redis) |
 | Real-time | WebSocket (Kanban only) |
 
@@ -101,19 +101,12 @@ curl https://api.muneral.com/api/v1/tasks/$TASK_ID/readiness \
 > `review`. How-to + offline verifier:
 > [`docs/how-to/agent-status-transition-discipline.md`](docs/how-to/agent-status-transition-discipline.md).
 
-## Datarim Sync
+## Migration Import
 
-```bash
-# Export project to Datarim format
-curl https://api.muneral.com/api/v1/sync/datarim/$PROJECT_ID \
-  -H "Authorization: Bearer $API_KEY"
-```
-
-### Migration import
-
-For importing historical Datarim task cards, use the **migration import
-surface** — see [`apps/api/docs/migration-import.md`](apps/api/docs/migration-import.md).
-It keeps source occurrence, logical task, task revision and artifact reference
+For importing historical task cards with auditable identity, provenance, and
+resumable batches, use the **migration import surface** — see
+[`apps/api/docs/migration-import.md`](apps/api/docs/migration-import.md). It
+keeps source occurrence, logical task, task revision, and artifact reference
 separable, so an import can be resumed, read back after a lost response, and
 audited afterwards.
 
@@ -123,26 +116,10 @@ curl -X POST https://api.muneral.com/api/v1/migration/batches \
   -d '{"batchKey":"...","sourceSetEpoch":"...","producer":"...","projectId":"..."}'
 ```
 
-`POST /sync/datarim/:projectId/import` is **legacy**. It still works and is not
-going away, but it answers with `{created, updated, unchanged}` counts and
-matches tasks by title, so it loses identity, provenance and historical time.
-Prefer the migration import surface for anything that has to be audited or
-resumed.
-
-Since A2-379 it is bounded like every other agent route: an agent API key only;
-the project must be in the key's workspace (404 otherwise); a line that matches
-an existing task needs the same authority as `PATCH /tasks/:id/status` — the
-key's agent created the task or is its executor (403 otherwise); every status
-move obeys the task state machine (400); a title that matches two tasks is
-refused (409). Any refused line refuses the whole import before anything is
-written. Created tasks are authored by the key's agent, and every write lands
-in the activity log.
-
 ## Links
 
 - [muneral.com](https://muneral.com) — Landing page
 - [Arcanada Ecosystem](https://arcanada.ai) — Part of Arcanada
-- [Datarim](https://datarim.club) — Related: local AI workflow framework
 
 ## License
 
