@@ -14,11 +14,11 @@ Authored by `Muneral-Brain` (`arcanada`), delivered to `Arcanada-one/muneral` `m
 | Owner role(s) | `Muneral-Brain` (product, architecture, acceptance, project canon, evolution ledger); `Arcana-Brain` (ecosystem priority); `Arcana-Design` (web/landing UX & UI) |
 | Integrator | `Arcana-SWE` (sole executor/integrator in canonical `/home/dev/arcanada/Projects/Muneral/code` on `main`) |
 | Status | active (`api.muneral.com` live; `app.muneral.com` dormant behind compose profile `web`, HTTP 502 as of 2026-12-16) |
-| Canon revision | r1, 2026-12-16 |
+| Canon revision | r2, 2026-12-17 |
 
 ## 2. Purpose and direction
 
-- **Mission:** Serve as the single authoritative task tracker and execution-evidence ledger for every AI agent and human across the Arcanada galaxy, so every work item has one truth, one owner, auditable status transitions, and verifiable delivery receipts.
+- **Mission:** Serve as the single authoritative **Work Item & Agent Intent Platform** and execution-evidence ledger for every AI agent and human across the Arcanada galaxy, so every work item has one truth, one owner, bound cryptographic contracts, auditable status transitions, and verifiable delivery receipts.
 - **Direction (12 months):** Harden agent-first ergonomics and fail-closed governance (eliminate misleading error codes such as short-UUID false 403s, enforce review-before-done evidence gates, expose durable budget/execution-authority APIs, and activate the trilingual `app.muneral.com` web dashboard with `Arcana-Design` sign-off) while progressing through independently assessed autonomy gates toward L7.
 - **North-star metric:** `ready_to_prod_lead_time_p50`.
 - **Goals:**
@@ -128,3 +128,4 @@ Every reported value names its source and UTC timestamp. Missing measurements ar
 | Revision | Date | Author role | Change |
 |---|---|---|---|
 | r1 | 2026-12-16 | `Muneral-Brain` | First project canon under ProjectCanon/v1 (drafted in `Muneral-Brain` cycle c001 for `Arcana-SWE` integration) |
+| r2 | 2026-12-17 | `Arcana-SWE` | Reposition headline and mission to **Work Item & Agent Intent Platform** (`MUN-SITE-V2-03`) |

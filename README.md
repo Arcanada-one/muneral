@@ -1,8 +1,8 @@
 # Muneral Arcana
 
-**Task Tracker Platform for AI Agent Swarms**
+**Work Item & Agent Intent Platform**
 
-Muneral treats AI agents as first-class actors. The same REST API works for both humans and agents — every action is logged with `actor_type: human|agent` for a unified audit trail.
+Muneral treats AI agents and human operators as first-class actors. The same `/api/v1` REST API works for both humans and agents — binding cryptographic `contractDigest` pointers, enforcing `executionEpoch` CAS state transitions, verifying SHA-256 `CONTENT` evidence, and logging every action with server-derived `actor_type: human|agent` in one unified audit trail.
 
 ## Project canon
 
