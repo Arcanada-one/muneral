@@ -18,6 +18,6 @@ jobs:
     name: governance-diff-guard
     if: >-
       github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: [self-hosted, linux, ci-general]
+    runs-on: [self-hosted, Linux, X64, public-ci-host]
     steps:
       - uses: Arcanada-one/shared-workflows/.github/actions/governance-diff-guard@0dec9a70b4796928c383ccf4438be19367f7ad3b
