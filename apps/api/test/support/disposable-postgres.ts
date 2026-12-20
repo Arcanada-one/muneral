@@ -49,6 +49,53 @@ const { Client } = nodeRequire('pg');
 const PG_IMAGE = 'postgres:16-alpine';
 const PG_USER = 'muneral_test';
 const PG_PASS = 'muneral_test_pass';
+const SAFE_PG_IDENTIFIER = /^[a-zA-Z0-9_]+$/;
+
+/**
+ * Resolve optional dedicated pre-migrated template DB name from `MUN0021_PG_TEMPLATE_DB`.
+ * Fails closed on unsafe identifiers or forbidden production tokens so the
+ * identifier can never carry SQL injection or reference a production database.
+ */
+export function resolveTemplateDatabase(env: NodeJS.ProcessEnv): string | null {
+  const raw = env.MUN0021_PG_TEMPLATE_DB;
+  if (raw === undefined || raw === '') return null;
+  if (!SAFE_PG_IDENTIFIER.test(raw)) {
+    throw new Error(
+      `Refusing unsafe MUN0021_PG_TEMPLATE_DB identifier ${JSON.stringify(raw)}: ` +
+        'expected only [a-zA-Z0-9_].',
+    );
+  }
+  const lower = raw.toLowerCase();
+  if (lower.includes('prod')) {
+    throw new Error(
+      `Refusing MUN0021_PG_TEMPLATE_DB containing forbidden token "prod": ${JSON.stringify(raw)}`,
+    );
+  }
+  return raw;
+}
+
+/**
+ * Verify a newly cloned disposable database has zero pre-existing rows in
+ * `public.tasks` so a tainted template can never silently leak state into a test.
+ */
+async function assertCleanTemplateClone(
+  connectionString: string,
+  templateDb: string,
+): Promise<void> {
+  const client = new Client({ connectionString });
+  await client.connect();
+  try {
+    const res = await client.query('SELECT COUNT(*)::int AS cnt FROM public.tasks');
+    const count = Number(res.rows?.[0]?.cnt ?? -1);
+    if (count !== 0) {
+      throw new Error(
+        `Template database "${templateDb}" is not clean: expected 0 rows in public.tasks, found ${count}.`,
+      );
+    }
+  } finally {
+    await client.end();
+  }
+}
 
 export type ProvisioningMode = 'container' | 'database';
 
@@ -334,11 +381,16 @@ export function createDisposablePostgres(label: string): DisposablePostgres {
       } else {
         resolvedMode = 'database';
         // assertEphemeralBase already ran inside planDisposablePostgresProvision.
-        adminUrl = plan.baseUrl;
+        const templateDb = resolveTemplateDatabase(process.env);
+        // Keep plan.baseUrl unchanged when no template is configured (local roles
+        // may lack access to the `postgres` DB). When cloning a dedicated template,
+        // connect admin to `postgres` so it never holds a session on templateDb.
+        adminUrl = templateDb ? withDatabase(plan.baseUrl, 'postgres') : plan.baseUrl;
         assignedPort = Number(new URL(plan.baseUrl).port || 5432);
         console.log(
           `\n[${label}-pg] Mode: database` +
-            `${process.env.MUN0021_PG_BASE_URL ? ' (explicit MUN0021_PG_BASE_URL).' : ' (no docker escalation available).'} ` +
+            `${process.env.MUN0021_PG_BASE_URL ? ' (explicit MUN0021_PG_BASE_URL)' : ' (no docker escalation available)'}` +
+            `${templateDb ? `, template=${templateDb}` : ''}. ` +
             `Creating disposable database: ${scratchDatabase}`,
         );
 
@@ -348,13 +400,49 @@ export function createDisposablePostgres(label: string): DisposablePostgres {
         try {
           // Identifier is generated here from a fixed prefix and a UUID
           // fragment, so it cannot carry caller-controlled SQL.
-          await admin.query(`DROP DATABASE IF EXISTS "${scratchDatabase}"`);
-          await admin.query(`CREATE DATABASE "${scratchDatabase}"`);
+          if (templateDb) {
+            // Serialize concurrent CREATE DATABASE ... TEMPLATE calls across
+            // parallel Jest workers via PG advisory lock to prevent SQLSTATE 55006.
+            // Because templateDb is a dedicated, never-written snapshot (e.g. muneral_tpl),
+            // terminating idle backends on templateDb can never disrupt any running spec.
+            const lockKey = `muneral_disposable_tpl_${templateDb}`;
+            await admin.query('SELECT pg_advisory_lock(hashtext($1))', [lockKey]);
+            try {
+              await admin.query(
+                `SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+                  WHERE datname = $1 AND pid <> pg_backend_pid()`,
+                [templateDb],
+              );
+              await admin.query(`DROP DATABASE IF EXISTS "${scratchDatabase}"`);
+              await admin.query(`CREATE DATABASE "${scratchDatabase}" TEMPLATE "${templateDb}"`);
+            } finally {
+              await admin.query('SELECT pg_advisory_unlock(hashtext($1))', [lockKey]).catch(() => {});
+            }
+          } else {
+            await admin.query(`DROP DATABASE IF EXISTS "${scratchDatabase}"`);
+            await admin.query(`CREATE DATABASE "${scratchDatabase}"`);
+          }
         } finally {
           await admin.end();
         }
         started = true;
         connectionString = withDatabase(plan.baseUrl, scratchDatabase);
+
+        console.log(`[${label}-pg] Waiting for PostgreSQL to accept connections...`);
+        await waitForReady(connectionString, label);
+
+        if (templateDb) {
+          await assertCleanTemplateClone(connectionString, templateDb);
+          console.log(
+            `[${label}-pg] Cloned clean pre-migrated template database "${templateDb}" -> "${scratchDatabase}" (0 tasks rows verified).`,
+          );
+          return;
+        }
+
+        console.log(`[${label}-pg] Applying migrations...`);
+        await applyMigrations(connectionString, label);
+        console.log(`[${label}-pg] All migrations applied.`);
+        return;
       }
 
       console.log(`[${label}-pg] Waiting for PostgreSQL to accept connections...`);

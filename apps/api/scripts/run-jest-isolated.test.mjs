@@ -10,6 +10,7 @@ import {
   mergeOrderedReports,
   parseArgs,
   partitionTestFiles,
+  orderParallelFiles,
   verifyCleanWorkingTreeDelta,
   withDatabaseName,
 } from './run-jest-isolated.mjs';
@@ -500,3 +501,20 @@ test('serial default (concurrency 1) executes sequentially without worker DB pro
 function pathBase(filePath) {
   return filePath.split('/').pop();
 }
+
+test('orderParallelFiles places e2e and postgres specs first while preserving relative order', () => {
+  const input = [
+    'test/alpha.spec.ts',
+    'test/task-content.e2e.spec.ts',
+    'test/beta.unit.spec.ts',
+    'test/outbox.relay.postgres.spec.ts',
+    'test/gamma.spec.ts',
+  ];
+  assert.deepEqual(orderParallelFiles(input), [
+    'test/task-content.e2e.spec.ts',
+    'test/outbox.relay.postgres.spec.ts',
+    'test/alpha.spec.ts',
+    'test/beta.unit.spec.ts',
+    'test/gamma.spec.ts',
+  ]);
+});

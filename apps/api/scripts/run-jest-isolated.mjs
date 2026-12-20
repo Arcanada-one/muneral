@@ -168,6 +168,27 @@ export function partitionTestFiles(files, exclusivePatterns = DEFAULT_EXCLUSIVE_
   return { parallelSafeFiles, exclusiveSerialFiles };
 }
 
+const HEAVY_DB_SPEC_PATTERN = /\.(?:e2e|postgres)\.spec\.ts$/;
+
+/**
+ * Longest-processing-time-first (LPT) stable ordering for parallel-safe specs.
+ * Schedules heavy database/e2e specs ahead of fast unit specs so parallel
+ * workers do not leave a multi-second straggler tail at the end of the run.
+ *
+ * @param {string[]} files
+ * @returns {string[]}
+ */
+export function orderParallelFiles(files) {
+  const heavy = [];
+  const fast = [];
+  for (const file of files) {
+    const normalized = String(file).replace(/\\/g, '/');
+    if (HEAVY_DB_SPEC_PATTERN.test(normalized)) heavy.push(file);
+    else fast.push(file);
+  }
+  return [...heavy, ...fast];
+}
+
 /**
  * Refuse to create or drop worker databases on any non-local or production-like URL.
  * Mirrors the safety invariant in `apps/api/test/support/disposable-postgres.ts`.
@@ -479,7 +500,8 @@ export async function executeIsolatedSuite({
         if (outcome.report) reportEntries.push({ testFile: outcome.testFile, report: outcome.report });
       }
     } else {
-      const { parallelSafeFiles, exclusiveSerialFiles } = partitionTestFiles(testFiles);
+      const { parallelSafeFiles: rawParallelSafeFiles, exclusiveSerialFiles } = partitionTestFiles(testFiles);
+      const parallelSafeFiles = orderParallelFiles(rawParallelSafeFiles);
       logger.error(
         `run-jest-isolated: partitioned into ${parallelSafeFiles.length} parallel-safe and ` +
           `${exclusiveSerialFiles.length} exclusive-serial test files`,

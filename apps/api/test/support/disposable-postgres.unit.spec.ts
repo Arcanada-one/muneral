@@ -6,7 +6,7 @@
  * to PostgreSQL, or apply migrations — those remain NOT_MEASURED here.
  */
 import { jest as _jestRuntime } from '@jest/globals';
-import { planDisposablePostgresProvision } from './disposable-postgres.js';
+import { planDisposablePostgresProvision, resolveTemplateDatabase } from './disposable-postgres.js';
 
 const jest = _jestRuntime as unknown as typeof globalThis.jest;
 
@@ -97,5 +97,31 @@ describe('planDisposablePostgresProvision', () => {
       /No disposable PostgreSQL target available/,
     );
     expect(resolveDocker).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('resolveTemplateDatabase', () => {
+  it('returns null when MUN0021_PG_TEMPLATE_DB is unset or empty', () => {
+    expect(resolveTemplateDatabase({})).toBeNull();
+    expect(resolveTemplateDatabase({ MUN0021_PG_TEMPLATE_DB: '' })).toBeNull();
+  });
+
+  it('returns a validated safe database identifier', () => {
+    expect(resolveTemplateDatabase({ MUN0021_PG_TEMPLATE_DB: 'muneral_tpl' })).toBe('muneral_tpl');
+  });
+
+  it('refuses unsafe identifiers fail-closed', () => {
+    expect(() =>
+      resolveTemplateDatabase({ MUN0021_PG_TEMPLATE_DB: 'muneral_tpl; DROP TABLE tasks' }),
+    ).toThrow(/unsafe MUN0021_PG_TEMPLATE_DB/);
+    expect(() =>
+      resolveTemplateDatabase({ MUN0021_PG_TEMPLATE_DB: 'muneral-tpl' }),
+    ).toThrow(/unsafe MUN0021_PG_TEMPLATE_DB/);
+  });
+
+  it('refuses production-like template database names', () => {
+    expect(() =>
+      resolveTemplateDatabase({ MUN0021_PG_TEMPLATE_DB: 'muneral_prod' }),
+    ).toThrow(/forbidden token "prod"/);
   });
 });
