@@ -6,6 +6,7 @@ import { PrismaService } from '../../prisma/prisma.service.js';
 import { ActivityService } from '../../activity/activity.service.js';
 import { ArtifactMetadataDto, UploadArtifactDto } from './task-content.dto.js';
 import { humanTaskWhere } from '../../auth/human-task-visibility.js';
+import { agentOwnTaskWhere } from '../../auth/agent-task-visibility.js';
 
 export const MAX_CONTENT_BYTES = 1024 * 1024;
 const MAX_JSON_CONTENT_BYTES = 65536;
@@ -35,11 +36,27 @@ export class TaskContentService {
   constructor(private readonly prisma: PrismaService, private readonly activity: ActivityService) {}
 
   /** Recheck credential-derived membership inside the transaction/read, independent of route guard. */
-  private async authorize(tx: Prisma.TransactionClient, taskId: string, actor: Actor) {
-    const where: Prisma.TaskWhereInput = actor.type === 'human' ? { id: taskId, ...humanTaskWhere(actor.id) } : {
-      id: taskId, agents: { some: { agentId: actor.id } },
-      project: { workspace: { agents: { some: { id: actor.id } } } },
-    };
+  private async authorize(tx: Prisma.TransactionClient, taskId: string, actor: Actor, mode: 'read' | 'write') {
+    const where: Prisma.TaskWhereInput = actor.type === 'human'
+      ? { id: taskId, ...humanTaskWhere(actor.id) }
+      : {
+          id: taskId,
+          project: { workspace: { agents: { some: { id: actor.id } } } },
+          // MUN-0086: task creators may always read artifacts (AEV-R08 review parity with agentOwnTaskWhere),
+          // and may write artifacts when no other agent holds an executor assignment on the task.
+          ...(mode === 'read'
+            ? agentOwnTaskWhere(actor.id)
+            : {
+                OR: [
+                  { agents: { some: { agentId: actor.id } } },
+                  {
+                    createdById: actor.id,
+                    actorType: 'agent',
+                    agents: { none: { role: 'executor', agentId: { not: actor.id } } },
+                  },
+                ],
+              }),
+        };
     const task = await tx.task.findFirst({ where, select: { id: true, project: { select: { workspaceId: true } } } });
     if (!task) throw new ForbiddenException('Task content is outside credential scope');
     return task;
@@ -62,7 +79,7 @@ export class TaskContentService {
     return this.prisma.$transaction(async tx => {
       // One task lock serializes revision allocation and quota checks across all content kinds.
       await tx.$queryRaw`SELECT id FROM tasks WHERE id = ${taskId}::uuid FOR UPDATE`;
-      const task = await this.authorize(tx, taskId, actor);
+      const task = await this.authorize(tx, taskId, actor, 'write');
       const last = await tx.taskArtifactRevision.findFirst({ where: { taskId, kind, name }, orderBy: { revision: 'desc' } });
       if (last?.sha256 === sha256) {
         if (last.contentType !== contentType) throw new ConflictException('CONTENT_DIGEST_CONFLICT');
@@ -87,7 +104,7 @@ export class TaskContentService {
   async list(taskId: string, actor: Actor, kind: string, page = 1) {
     if (kind !== 'artifact') throw new BadRequestException('Unknown content kind');
     if (!Number.isSafeInteger(page) || page < 1 || page > 10000) throw new BadRequestException('Invalid page');
-    await this.authorize(this.prisma, taskId, actor);
+    await this.authorize(this.prisma, taskId, actor, 'read');
     const where = { taskId, kind };
     const [rows, total] = await Promise.all([
       this.prisma.taskArtifactRevision.findMany({ where, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], skip: (page - 1) * 100, take: 100 }),
@@ -98,7 +115,7 @@ export class TaskContentService {
 
   async get(taskId: string, actor: Actor, kind: string, value: string, bySha = false) {
     if (kind !== 'artifact') throw new BadRequestException('Unknown content kind');
-    await this.authorize(this.prisma, taskId, actor);
+    await this.authorize(this.prisma, taskId, actor, 'read');
     const row = await this.prisma.taskArtifactRevision.findFirst({ where: { taskId, kind, ...(bySha ? { sha256: value } : { id: value }) }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] });
     if (!row) throw new NotFoundException('Task content revision not found');
     if (digest(row.content) !== row.sha256) throw new ConflictException('STORED_CONTENT_DIGEST_MISMATCH');

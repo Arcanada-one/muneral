@@ -222,18 +222,51 @@ describe('Task content artifacts (MUN-ARTIFACTS, e2e)', () => {
     await upload(task.id, executorKey, payload(Buffer.alloc(0), 'empty.bin')).expect(201);
   });
 
-  it('refuses unassigned, creator-only and foreign keys on every read/write; no key is 401', async () => {
+  it('refuses unassigned and foreign keys on read/write; delegated creator reads for review but cannot overwrite; no key is 401', async () => {
     const task = await assignedTask();
     const row = await upload(task.id).expect(201);
-    for (const key of [strangerKey, creatorKey, foreignKey]) {
+    for (const key of [strangerKey, foreignKey]) {
       await upload(task.id, key).expect(403);
       await get(task.id, '', key).expect(403);
       await get(task.id, `/${row.body.id}`, key).expect(403);
       await get(task.id, `/by-sha/${sha}`, key).expect(403);
     }
+    // MUN-0086: task creator may read artifacts of a delegated task for AEV-R08 review,
+    // while writes remain refused when another executor is assigned.
+    await upload(task.id, creatorKey).expect(403);
+    await get(task.id, '', creatorKey).expect(200);
+    await get(task.id, `/${row.body.id}`, creatorKey).expect(200);
+    await get(task.id, `/by-sha/${sha}`, creatorKey).expect(200);
     await http().post(`/tasks/${task.id}/artifacts`).send(payload()).expect(401);
     const other = await assignedTask();
     await get(other.id, `/${row.body.id}`).expect(404);
+  });
+
+  it('allows self-created unassigned task creator on JSON/bytes upload and reads while refusing stranger/foreign (MUN-0086)', async () => {
+    const selfTask = await prisma.task.create({
+      data: {
+        projectId,
+        title: 'MUN-0086 self-created fixture',
+        status: 'in_progress',
+        priority: 'medium',
+        createdById: creatorAgentId,
+        actorType: 'agent',
+      },
+    });
+    const created = await upload(selfTask.id, creatorKey).expect(201);
+    const smallBytes = Buffer.from('mun-0086 self-created byte receipt', 'utf8');
+    const byteSha = createHash('sha256').update(smallBytes).digest('hex');
+    const uploadedBytes = await uploadFile(selfTask.id, smallBytes, creatorKey, byteSha).expect(201);
+    expect(uploadedBytes.body.actorId).toBe(creatorAgentId);
+    expect((await get(selfTask.id, '', creatorKey).expect(200)).body.total).toBe(2);
+    expect((await get(selfTask.id, `/${created.body.id}`, creatorKey).expect(200)).body.sha256).toBe(sha);
+    expect((await get(selfTask.id, `/by-sha/${byteSha}`, creatorKey).expect(200)).body.id).toBe(uploadedBytes.body.id);
+    for (const key of [strangerKey, foreignKey]) {
+      await upload(selfTask.id, key).expect(403);
+      await uploadFile(selfTask.id, smallBytes, key, byteSha).expect(403);
+      await get(selfTask.id, '', key).expect(403);
+      await get(selfTask.id, `/${created.body.id}`, key).expect(403);
+    }
   });
 
   it('shares existing evidence references without mutating legacy claims', async () => {
