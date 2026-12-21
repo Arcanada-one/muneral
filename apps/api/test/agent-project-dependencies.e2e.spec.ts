@@ -131,9 +131,11 @@ describe('API959a scoped project discovery and dependency writes',()=>{
     const a=await task(false),b=await task(false);
     for(const id of [a,b]) await db.taskAgent.create({data:{taskId:id,agentId:agent,role:'executor'}});
     await request().post('/tasks/'+a+'/dependencies').auth(key,{type:'bearer'}).send({toTaskId:b,type:'depends_on'}).expect(201);
-    for(const toTaskId of [undefined,'malformed',randomUUID()]){
+    for(const toTaskId of [undefined,randomUUID()]){
       await request().post('/tasks/'+a+'/dependencies').auth(key,{type:'bearer'}).send({toTaskId,type:'depends_on'}).expect(403);
     }
+    const malformedRes = await request().post('/tasks/'+a+'/dependencies').auth(key,{type:'bearer'}).send({toTaskId:'malformed',type:'depends_on'}).expect(400);
+    expect(malformedRes.body).toMatchObject({ type: 'urn:muneral:error:invalid-uuid', status: 400, code: 'INVALID_UUID', field: 'toTaskId' });
     await request().delete('/tasks/'+a+'/dependencies/'+randomUUID()).auth(key,{type:'bearer'}).expect(403);
   });
   it('refuses forged delete task path and unowned/foreign stored target',async()=>{

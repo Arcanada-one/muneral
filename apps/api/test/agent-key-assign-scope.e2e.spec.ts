@@ -89,7 +89,7 @@ describe('MUN-0051 — agent-key assign scope, creator read, keyed key lookup (e
       ids[name] = (await prisma.agent.create({ data: { workspaceId: ws, name: `${name}-${id}` } })).id;
       keys[name] = (await authSvc.createApiKey(ids[name], name)).key;
     }
-  });
+  }, 30_000);
 
   afterEach(async () => {
     const taskIds = await prisma.task

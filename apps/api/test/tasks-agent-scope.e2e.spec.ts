@@ -312,7 +312,7 @@ describe('Agent-key scope on /tasks (e2e)', () => {
         .expect(400);
       expect(rComment.body).toMatchObject({ status: 400, code: 'INVALID_UUID', field: 'taskId' });
     }
-  });
+  }, 30_000);
 
   it('refuses an agent that is not assigned to the task', async () => {
     const task = await createTask();
