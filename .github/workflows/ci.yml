@@ -49,7 +49,7 @@ jobs:
       checks: read
       contents: read
       pull-requests: read
-    runs-on: [self-hosted, linux, ci-general]
+    runs-on: ubuntu-latest
     outputs:
       reuse: ${{ steps.proof.outputs.reuse }}
     steps:
@@ -69,7 +69,7 @@ jobs:
     # Dedicated deploy gates remain on their existing isolated lane.
     # BATCH-004 guard: ordinary (non-integration, unlabeled) PRs skip this job so
     # they do not occupy ci-general; required checks stay unset and block merge.
-    runs-on: [self-hosted, linux, ci-general]
+    runs-on: ubuntu-latest
     needs: tested-tree
     if: >-
       always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (
@@ -241,7 +241,7 @@ jobs:
   static-and-web-checks:
     # DEPLOY-5MIN: non-Postgres checks (CI contract tests, ESLint, TypeScript, Vitest,
     # structure verification) run in parallel with `lint-and-test` and gate `deploy-readiness`.
-    runs-on: [self-hosted, linux, ci-general]
+    runs-on: ubuntu-latest
     needs: tested-tree
     if: >-
       always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (
@@ -489,7 +489,7 @@ jobs:
     if: >-
       github.event_name == 'pull_request' &&
       github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: [self-hosted, linux, ci-general]
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
@@ -615,7 +615,7 @@ jobs:
     uses: ./.github/workflows/graph-admission.yml
     with:
       # Default in graph-admission.yml is also ci-general; caller still pins explicitly.
-      runs_on: "ci-general"
+      runs_on: "ubuntu-latest"
       program_ref: 'a2eaafcc571ccf7f38133eee3aaf30581622c506'
       stage_evidence_path: ''
       stage_evidence_root: ''
@@ -653,7 +653,7 @@ jobs:
       compose_paths: docker-compose.prod.yml
       datarim_ref: '2ef3dc606919c1b82c5fb440b49519f7f2a1e293'
       # A2-315: on the deploying push this gate takes the `deploy-gate` lane too (default is ci-general).
-      runner_labels: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && '["deploy-gate"]' || '["self-hosted","linux","ci-general"]' }}
+      runner_labels: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && '["deploy-gate"]' || '["ubuntu-latest"]' }}
 
   preflight-caller-contract:
     # datarim preflight-caller-contract@2ef3dc60 (v4.12.9): self-hosted pool requires the
@@ -661,7 +661,7 @@ jobs:
     if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'integration/') || contains(github.event.pull_request.labels.*.name, 'ci:run'))
     permissions:
       contents: read
-    runs-on: [self-hosted, linux, ci-general]
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -861,7 +861,7 @@ jobs:
     # report (arcana-prd gone, taking the deploy runner with it) would take the lane down with it and
     # the alert would queue forever. `ci-general` spans two hosts (arcana-devs and arcana-prd), so it
     # still fires; the cost is that it can wait behind a KC2 battery. A late alert beats a lost one.
-    runs-on: [self-hosted, linux, ci-general]
+    runs-on: ubuntu-latest
     steps:
       - name: Notify Ops Bot on deploy failure
         run: |

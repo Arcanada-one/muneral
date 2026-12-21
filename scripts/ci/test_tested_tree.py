@@ -225,7 +225,7 @@ def fixture():
             "name": "lint-and-test",
             "run_attempt": 1,
             "conclusion": "success",
-            "labels": ["self-hosted", "linux", "ci-general"],
+            "labels": ["ubuntu-latest"],
             "check_run_url": f"https://api.github.com/repos/{REPOSITORY}/check-runs/127001903416",
         }
     ]

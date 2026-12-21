@@ -16,7 +16,7 @@ from typing import Any
 
 
 API = "https://api.github.com"
-EXPECTED_RUNNER_LABELS = {"self-hosted", "linux", "ci-general"}
+EXPECTED_RUNNER_LABELS = {"ubuntu-latest"}
 GITHUB_ACTIONS_APP_ID = 15368
 WORKFLOW_PATH = ".github/workflows/ci.yml"
 SUITE_JOB = "lint-and-test"
@@ -34,7 +34,7 @@ TREE_LOG_LINE = re.compile(
 )
 # Candidate identity for the complete, independently reviewable CI workflow.
 # Reuse remains false until a reviewer recomputes this from the whole workflow.
-QUALIFIED_WORKFLOW_SHA256 = "6d4f80d324ccf190f41ec2aa2fb0fad8953ce48cb768e740a6a4655f372234c1"
+QUALIFIED_WORKFLOW_SHA256 = "919a216555ddef4f9cc7d568d05c44ca71e3270a884bd0d533301f41b8d17b41"
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
