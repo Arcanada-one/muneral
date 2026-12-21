@@ -1,6 +1,6 @@
 import { IsIn, IsOptional, IsISO8601, IsUUID, IsInt, Min, Max, Matches } from 'class-validator';
 import { Type } from 'class-transformer';
-import { TASK_STATUSES, TaskStatus } from '@muneral/types';
+import { TASK_STATUSES, type TaskStatus } from '@muneral/types';
 import { CONTRACT_DIGEST_PATTERN } from './create-task.dto.js';
 
 /**

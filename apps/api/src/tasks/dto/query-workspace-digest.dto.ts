@@ -1,6 +1,6 @@
 import { IsIn, IsOptional, IsISO8601, IsUUID, IsInt, Min, Max } from 'class-validator';
 import { Type } from 'class-transformer';
-import { TASK_STATUSES, TaskStatus } from '@muneral/types';
+import { TASK_STATUSES, type TaskStatus } from '@muneral/types';
 
 /**
  * A2-284 — the filters of `GET /tasks/digest`.
