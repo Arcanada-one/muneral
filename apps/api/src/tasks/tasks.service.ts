@@ -13,6 +13,7 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import { CreateTaskDto } from './dto/create-task.dto.js';
 import { UpdateTaskStatusDto } from './dto/update-task-status.dto.js';
 import { UpdateTaskMetadataDto } from './dto/update-task-metadata.dto.js';
+import { UpdateTaskContentDto } from './dto/update-task-content.dto.js';
 import { QueryTasksDto } from './dto/query-tasks.dto.js';
 import { AddDependencyDto } from './dto/add-dependency.dto.js';
 import { CreateChecklistItemDto } from './dto/create-checklist-item.dto.js';
@@ -23,7 +24,7 @@ import { isValidTransition } from '@muneral/types';
 import type { Actor, TaskStatus } from '@muneral/types';
 import { TaskFieldStateService } from './field-state/task-field-state.service.js';
 import { TaskExecutionRecorderService } from '../execution-authority/task-execution-recorder.service.js';
-import { agentOwnTaskWhere } from '../auth/agent-task-visibility.js';
+import { agentOwnTaskWhere, agentStatusAuthorityWhere } from '../auth/agent-task-visibility.js';
 import type { ProjectReadGrantEntry } from '../auth/project-read-grants.js';
 import {
   PROJECT_READ_GRANTS,
@@ -1166,6 +1167,144 @@ export class TasksService {
    * Returns the updated task plus the activity row id written in the same
    * transaction so a caller can pin the write without a second read.
    */
+  /**
+   * MUN-0085 — audited title/description edit (`PATCH /tasks/:taskId/content`).
+   * Serializes on `SELECT ... FOR UPDATE`, re-verifies credential custody inside
+   * the transaction (creator/executor agent in workspace, or non-viewer human
+   * workspace member), enforces optional `expectedExecutionEpoch` CAS (409
+   * `EXECUTION_EPOCH_CONFLICT`), increments `executionEpoch`, recomputes
+   * `TaskFieldState`, and appends a `task:content_updated` activity row with
+   * before/after SHA-256 digests.
+   */
+  async updateContent(taskId: string, actor: Actor, dto: UpdateTaskContentDto) {
+    const hasTitle = dto.title !== undefined;
+    const hasDescription = dto.description !== undefined;
+    if (!hasTitle && !hasDescription) {
+      throw new BadRequestException(
+        'At least one of title or description is required.',
+      );
+    }
+
+    let trimmedTitle: string | undefined;
+    if (hasTitle) {
+      trimmedTitle = dto.title!.trim();
+      if (trimmedTitle.length === 0) {
+        throw new BadRequestException('title must be a non-empty string.');
+      }
+    }
+
+    const digestText = (value: string | null) =>
+      value === null ? null : createHash('sha256').update(value, 'utf8').digest('hex');
+
+    const { updated, projectId, auditEventId } = await this.prisma.$transaction(
+      async (tx) => {
+        await tx.$queryRaw`SELECT id FROM tasks WHERE id = ${taskId}::uuid FOR UPDATE`;
+
+        const scopeWhere: Prisma.TaskWhereInput =
+          actor.type === 'human'
+            ? {
+                id: taskId,
+                project: {
+                  workspace: {
+                    members: {
+                      some: {
+                        userId: actor.id,
+                        role: { in: ['owner', 'manager', 'developer'] },
+                      },
+                    },
+                  },
+                },
+              }
+            : {
+                id: taskId,
+                project: { workspace: { agents: { some: { id: actor.id } } } },
+                ...agentStatusAuthorityWhere(actor.id),
+              };
+
+        const current = await tx.task.findFirst({
+          where: scopeWhere,
+          select: {
+            id: true,
+            title: true,
+            description: true,
+            executionEpoch: true,
+            projectId: true,
+            project: { select: { workspaceId: true } },
+          },
+        });
+        if (!current) {
+          throw new ForbiddenException('Task content edit is outside credential scope');
+        }
+
+        if (
+          dto.expectedExecutionEpoch !== undefined &&
+          current.executionEpoch !== dto.expectedExecutionEpoch
+        ) {
+          throw new ConflictException({
+            code: 'EXECUTION_EPOCH_CONFLICT',
+            expectedExecutionEpoch: dto.expectedExecutionEpoch,
+            currentExecutionEpoch: current.executionEpoch,
+            message:
+              'Task execution epoch changed concurrently; refresh and retry',
+          });
+        }
+
+        const data: Prisma.TaskUncheckedUpdateInput = {
+          executionEpoch: { increment: 1 },
+        };
+        const changedFields: string[] = [];
+        if (hasTitle) {
+          data.title = trimmedTitle!;
+          changedFields.push('title');
+        }
+        if (hasDescription) {
+          data.description = dto.description!;
+          changedFields.push('description');
+        }
+
+        const u = await tx.task.update({
+          where: { id: taskId },
+          data,
+        });
+        await this.fieldStateService.recompute(tx, u);
+
+        const audit = await tx.activityLog.create({
+          data: {
+            workspaceId: current.project.workspaceId,
+            taskId: current.id,
+            actorType: actor.type,
+            actorId: actor.id,
+            action: 'task:content_updated',
+            payload: {
+              changedFields,
+              titleBeforeSha256: hasTitle ? digestText(current.title) : undefined,
+              titleAfterSha256: hasTitle ? digestText(u.title) : undefined,
+              descriptionBeforeSha256: hasDescription
+                ? digestText(current.description)
+                : undefined,
+              descriptionAfterSha256: hasDescription
+                ? digestText(u.description)
+                : undefined,
+              previousExecutionEpoch: current.executionEpoch,
+              executionEpoch: u.executionEpoch,
+            } as Prisma.InputJsonValue,
+          },
+          select: { id: true },
+        });
+
+        return {
+          updated: u,
+          projectId: current.projectId,
+          auditEventId: audit.id,
+        };
+      },
+      { timeout: 10_000, isolationLevel: 'ReadCommitted' },
+    );
+
+    this.kanbanService.notify(projectId, 'task:updated', updated);
+    return { ...updated, auditEventId };
+  }
+
   async updateMetadata(taskId: string, actor: Actor, dto: UpdateTaskMetadataDto) {
     const updates: Partial<{
       priority: string;

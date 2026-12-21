@@ -6,6 +6,7 @@ import {
   Delete,
   Body,
   Param,
+  ParseUUIDPipe,
   Query,
   UseGuards,
   UseInterceptors,
@@ -34,6 +35,7 @@ import {
 import { CreateTaskDto } from './dto/create-task.dto.js';
 import { UpdateTaskStatusDto } from './dto/update-task-status.dto.js';
 import { UpdateTaskMetadataDto } from './dto/update-task-metadata.dto.js';
+import { UpdateTaskContentDto } from './dto/update-task-content.dto.js';
 import { QueryTasksDto } from './dto/query-tasks.dto.js';
 import { QueryWorkspaceDigestDto } from './dto/query-workspace-digest.dto.js';
 import { QueryWorkspaceDigestTransitionsDto } from './dto/query-workspace-digest-transitions.dto.js';
@@ -592,6 +594,21 @@ export class TasksController {
    *  `'task'` — creator or assigned agent in the key's own workspace (same
    *  own-task predicate as GET/comment). Returns the updated task plus
    *  `auditEventId` of the `task:updated` activity row. */
+  /** MUN-0085 — audited title/description edit with optional CAS
+   *  `expectedExecutionEpoch`. Scoped `'task-status'` (creator or executor
+   *  assignment inside caller workspace; human owner/manager/developer JWT
+   *  verified inside the transaction). Keeps `PATCH /tasks/:taskId` MUN-0077
+   *  metadata contract unchanged. */
+  @Patch(':taskId/content')
+  @AgentScope('task-status')
+  updateContent(
+    @Param('taskId', ParseUUIDPipe) taskId: string,
+    @Req() req: AuthRequest,
+    @Body() dto: UpdateTaskContentDto,
+  ) {
+    return this.tasksService.updateContent(taskId, req.actor, dto);
+  }
+
   @Patch(':taskId')
   @AgentScope('task')
   updateMetadata(
