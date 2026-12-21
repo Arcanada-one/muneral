@@ -1,6 +1,12 @@
 import { readFileSync } from 'node:fs';
-import { Controller, Get } from '@nestjs/common';
+import {
+  Controller,
+  Get,
+  Optional,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { buildInfo, type BuildInfo } from './build-info.js';
+import { ReadinessProbeService } from './health-readiness.service.js';
 
 /**
  * The reported version is read from apps/api/package.json rather than repeated
@@ -32,22 +38,57 @@ function resolveVersion(): string {
 
 const VERSION = resolveVersion();
 
+export interface ReadinessResponse {
+  status: 'ok' | 'unavailable';
+  version: string;
+  build: BuildInfo;
+  checks: {
+    database: 'ok' | 'unavailable';
+  };
+}
+
 /**
- * Simple health check endpoint for Docker/load balancer probes.
+ * Health and readiness endpoints for Docker/load balancer/deploy probes.
+ *
+ * `GET /health` is liveness: cheap, static, never depends on downstream I/O.
+ * `GET /health/ready` is readiness (MUN-0039): bounded PostgreSQL `SELECT 1`
+ * check that returns 200 when ready and 503 with zero leaked DB internals when
+ * PostgreSQL is unreachable or exceeds the deadline.
  *
  * `version` answers "which release is this" and `build` answers "which commit is this". They are
  * two different questions and the first cannot stand in for the second: the manifest version has
  * been 0.4.6 since 6c9b48e, so it is the same string for every commit after it (A2-251 §5.5). See
  * build-info.ts for why `build.sha: null` is not_measured rather than a failure of the service.
  *
- * `status` deliberately stays 'ok' when the commit is unknown: an unidentifiable build is a gap in
- * what the deploy proved, not a sick service, and teaching one alarm to mean two things makes both
- * unreadable.
+ * `status` on `/health` deliberately stays 'ok' when the commit is unknown: an unidentifiable build
+ * is a gap in what the deploy proved, not a sick service, and teaching one alarm to mean two things
+ * makes both unreadable.
  */
 @Controller('health')
 export class HealthController {
+  constructor(
+    @Optional() private readonly readiness?: ReadinessProbeService,
+  ) {}
+
   @Get()
   check(): { status: string; version: string; build: BuildInfo } {
     return { status: 'ok', version: VERSION, build: buildInfo() };
+  }
+
+  @Get('ready')
+  async ready(): Promise<ReadinessResponse> {
+    const databaseReady = this.readiness ? await this.readiness.check() : false;
+    const payload: ReadinessResponse = {
+      status: databaseReady ? 'ok' : 'unavailable',
+      version: VERSION,
+      build: buildInfo(),
+      checks: {
+        database: databaseReady ? 'ok' : 'unavailable',
+      },
+    };
+    if (!databaseReady) {
+      throw new ServiceUnavailableException(payload);
+    }
+    return payload;
   }
 }

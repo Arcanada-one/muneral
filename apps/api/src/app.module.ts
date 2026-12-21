@@ -8,6 +8,7 @@ import { PrismaModule } from './prisma/prisma.module.js';
 
 // Health
 import { HealthController } from './health.controller.js';
+import { ReadinessProbeService } from './health-readiness.service.js';
 import { RouteTableController } from './route-table.controller.js';
 
 // Feature modules
@@ -67,6 +68,7 @@ import { PlanGraphModule } from './plan-graph/plan-graph.module.js';
     PlanGraphModule,
   ],
   providers: [
+    ReadinessProbeService,
     {
       provide: APP_GUARD,
       useClass: ThrottlerGuard,

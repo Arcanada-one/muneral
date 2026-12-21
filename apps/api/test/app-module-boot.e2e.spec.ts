@@ -29,6 +29,7 @@ import { ActivityModule } from '../src/activity/activity.module.js';
 import { SyncModule } from '../src/sync/sync.module.js';
 import { WsModule } from '../src/ws/ws.module.js';
 import { HealthController } from '../src/health.controller.js';
+import { ReadinessProbeService } from '../src/health-readiness.service.js';
 import { WebhooksService } from '../src/webhooks/webhooks.service.js';
 import { MigrationModule } from '../src/migration/migration.module.js';
 // ESM has no injected globals, so `jest` must be imported for the RUNTIME.
@@ -89,6 +90,7 @@ class WebhooksStubModule {}
     WsModule,
   ],
   controllers: [HealthController],
+  providers: [ReadinessProbeService],
 })
 class BootTestModule {}
 
@@ -112,6 +114,7 @@ describe('AppModule boot (DI regression)', () => {
     // JwtOrApiKeyGuard from AuthModule and ActivityService from ActivityModule,
     // so a missing import here fails at .compile() rather than at first request.
     expect(moduleRef.get(MigrationController, { strict: false })).toBeDefined();
+    expect(moduleRef.get(ReadinessProbeService, { strict: false })).toBeDefined();
 
     await moduleRef.close();
   });

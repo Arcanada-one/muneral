@@ -63,3 +63,163 @@ describe('HealthController', () => {
     }
   });
 });
+
+import { ServiceUnavailableException } from '@nestjs/common';
+import {
+  READINESS_DB_TIMEOUT_MS,
+  READINESS_POOL_OPTIONS,
+  ReadinessProbeService,
+  type ReadinessPgPool,
+  type ReadinessPgPoolConfig,
+} from '../src/health-readiness.service.js';
+
+describe('HealthController /health/ready (MUN-0039)', () => {
+  it('returns 200 payload with build info and database ok when probe succeeds', async () => {
+    const seenConfigs: ReadinessPgPoolConfig[] = [];
+    const seenQueries: string[] = [];
+    const fakePool: ReadinessPgPool = {
+      query: async (sql: string) => {
+        seenQueries.push(sql);
+        return { rows: [{ '?column?': 1 }] };
+      },
+      end: async () => {},
+      on: () => {},
+    };
+    const probe = new ReadinessProbeService({
+      connectionString: 'postgresql://user:supersecret@db.internal:5432/muneral',
+      poolFactory: (cfg) => {
+        seenConfigs.push(cfg);
+        return fakePool;
+      },
+    });
+    const controller = new HealthController(probe);
+
+    const body = await controller.ready();
+    expect(body.status).toBe('ok');
+    expect(body.version).toBe(pkg.version);
+    expect(body.build).toHaveProperty('sha');
+    expect(body.checks).toEqual({ database: 'ok' });
+
+    expect(seenQueries).toEqual(['SELECT 1']);
+    expect(seenConfigs).toHaveLength(1);
+    expect(seenConfigs[0]).toMatchObject({
+      max: 1,
+      connectionTimeoutMillis: READINESS_DB_TIMEOUT_MS,
+      query_timeout: READINESS_DB_TIMEOUT_MS,
+      statement_timeout: READINESS_DB_TIMEOUT_MS,
+      options: READINESS_POOL_OPTIONS,
+    });
+
+    await probe.onModuleDestroy();
+  });
+
+  it('throws 503 with zero leaked database details when probe rejects', async () => {
+    const probe = new ReadinessProbeService({
+      connectionString: 'postgresql://secretuser:topsecret@10.99.0.5:5432/muneral_prod',
+      poolFactory: () => ({
+        query: async () => {
+          throw new Error(
+            'connect ECONNREFUSED 10.99.0.5:5432 postgresql://secretuser:topsecret@10.99.0.5:5432/muneral_prod',
+          );
+        },
+        end: async () => {},
+      }),
+    });
+    const controller = new HealthController(probe);
+
+    let caught: unknown;
+    try {
+      await controller.ready();
+    } catch (err) {
+      caught = err;
+    }
+
+    expect(caught).toBeInstanceOf(ServiceUnavailableException);
+    const response = (caught as ServiceUnavailableException).getResponse();
+    const serialized = JSON.stringify(response);
+    expect(response).toMatchObject({
+      status: 'unavailable',
+      version: pkg.version,
+      checks: { database: 'unavailable' },
+    });
+    expect(serialized).not.toContain('ECONNREFUSED');
+    expect(serialized).not.toContain('10.99.0.5');
+    expect(serialized).not.toContain('topsecret');
+    expect(serialized).not.toContain('secretuser');
+    expect(serialized).not.toContain('5432');
+
+    await probe.onModuleDestroy();
+  });
+
+  it('enforces the overall HTTP deadline when the database hangs', async () => {
+    const probe = new ReadinessProbeService({
+      connectionString: 'postgresql://user@127.0.0.1:5432/muneral',
+      httpDeadlineMs: 40,
+      poolFactory: () => ({
+        query: () => new Promise(() => {}),
+        end: async () => {},
+      }),
+    });
+    const controller = new HealthController(probe);
+
+    const start = Date.now();
+    await expect(controller.ready()).rejects.toBeInstanceOf(ServiceUnavailableException);
+    expect(Date.now() - start).toBeLessThan(400);
+
+    await probe.onModuleDestroy();
+  });
+
+  it('coalesces concurrent readiness checks into a single in-flight query and recovers cleanly', async () => {
+    let queryCalls = 0;
+    let shouldFail = true;
+    const probe = new ReadinessProbeService({
+      connectionString: 'postgresql://user@127.0.0.1:5432/muneral',
+      poolFactory: () => ({
+        query: async () => {
+          queryCalls += 1;
+          await new Promise((r) => setTimeout(r, 25));
+          if (shouldFail) {
+            throw new Error('temporary db outage');
+          }
+          return { rows: [{ '?column?': 1 }] };
+        },
+        end: async () => {},
+      }),
+    });
+    const controller = new HealthController(probe);
+
+    const downResults = await Promise.allSettled([
+      controller.ready(),
+      controller.ready(),
+      controller.ready(),
+      controller.ready(),
+      controller.ready(),
+    ]);
+    expect(queryCalls).toBe(1);
+    for (const r of downResults) {
+      expect(r.status).toBe('rejected');
+      if (r.status === 'rejected') {
+        expect(r.reason).toBeInstanceOf(ServiceUnavailableException);
+      }
+    }
+
+    shouldFail = false;
+    const upResults = await Promise.all([
+      controller.ready(),
+      controller.ready(),
+      controller.ready(),
+    ]);
+    expect(queryCalls).toBe(2);
+    for (const body of upResults) {
+      expect(body.status).toBe('ok');
+      expect(body.checks).toEqual({ database: 'ok' });
+    }
+
+    await probe.onModuleDestroy();
+  });
+
+  it('returns 503 when no readiness service is wired (fail-closed)', async () => {
+    const controller = new HealthController();
+    await expect(controller.ready()).rejects.toBeInstanceOf(ServiceUnavailableException);
+  });
+});
