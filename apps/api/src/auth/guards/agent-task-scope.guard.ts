@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   CanActivate,
   ExecutionContext,
   ForbiddenException,
@@ -31,6 +32,12 @@ import type { WorkspaceDigestGrantEntry } from '../workspace-digest-grants.js';
 
 /** What an authorised agent request carries downstream: the id the handler must
  *  narrow its answer to. Absent on JWT requests, which are not narrowed. */
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function isValidUuid(value: string): boolean {
+  return UUID_RE.test(value);
+}
+
 export interface AgentScopeContext {
   agentId: string;
   kind: AgentScopeKind;
@@ -163,6 +170,7 @@ export class AgentTaskScopeGuard implements CanActivate {
     switch (kind) {
       case 'workspace-metadata': {
         const workspaceId = this.paramOf(req, 'workspaceId');
+        this.assertValidUuids(req, [['workspaceId', workspaceId]]);
         if (workspaceId && workspaceId !== agent.workspaceId) {
           throw new NotFoundException('Workspace not found.');
         }
@@ -170,7 +178,9 @@ export class AgentTaskScopeGuard implements CanActivate {
         return true;
       }
       case 'project-create': {
-        if (this.bodyFieldOf(req, 'workspaceId') !== agent.workspaceId) {
+        const workspaceId = this.bodyFieldOf(req, 'workspaceId');
+        this.assertValidUuids(req, [['workspaceId', workspaceId]]);
+        if (workspaceId !== agent.workspaceId) {
           throw new NotFoundException('Workspace not found.');
         }
         req.agentScope = { agentId: agent.id, kind, workspaceId: agent.workspaceId };
@@ -179,6 +189,7 @@ export class AgentTaskScopeGuard implements CanActivate {
       case 'project-metadata': {
         const projectId = this.paramOf(req, 'projectId');
         if (!projectId) throw new NotFoundException('Project not found.');
+        this.assertValidUuids(req, [['projectId', projectId]]);
         await this.assertProjectInWorkspace(agent, projectId);
         req.agentScope = { agentId: agent.id, kind, workspaceId: agent.workspaceId };
         return true;
@@ -186,9 +197,14 @@ export class AgentTaskScopeGuard implements CanActivate {
       case 'task-dependency': {
         const taskId = this.paramOf(req, 'taskId');
         if (!taskId) throw new ForbiddenException('No task in scope for this key.');
-        await this.assertCreatorOrExecutorOfTask(agent, taskId);
         const depId = this.paramOf(req, 'depId');
         let targetId = this.bodyFieldOf(req, 'toTaskId');
+        this.assertValidUuids(req, [
+          ['taskId', taskId],
+          ['depId', depId],
+          ['toTaskId', depId ? undefined : targetId],
+        ]);
+        await this.assertCreatorOrExecutorOfTask(agent, taskId);
         if (depId) {
           const dep = await this.prisma.taskDependency.findFirst({
             where: { id: depId, fromTaskId: taskId },
@@ -207,6 +223,7 @@ export class AgentTaskScopeGuard implements CanActivate {
       case 'task': {
         const taskId = this.paramOf(req, 'taskId');
         if (!taskId) throw new ForbiddenException('No task in scope for this key.');
+        this.assertValidUuids(req, [['taskId', taskId]]);
 
         // This marker is attached only to GET /tasks/:taskId. Keep the
         // established AgentScopeKind contract and task scope; the grant is a
@@ -277,6 +294,7 @@ export class AgentTaskScopeGuard implements CanActivate {
       case 'task-redaction': {
         const taskId = this.paramOf(req, 'taskId');
         if (!taskId) throw new ForbiddenException('No task in scope for this key.');
+        this.assertValidUuids(req, [['taskId', taskId]]);
         await this.assertAssignedToTask(agent, taskId);
         break;
       }
@@ -289,6 +307,7 @@ export class AgentTaskScopeGuard implements CanActivate {
       case 'task-evidence': {
         const taskId = this.paramOf(req, 'taskId');
         if (!taskId) throw new ForbiddenException('No task in scope for this key.');
+        this.assertValidUuids(req, [['taskId', taskId]]);
         await this.assertOwnTask(agent, taskId);
         break;
       }
@@ -296,10 +315,15 @@ export class AgentTaskScopeGuard implements CanActivate {
       case 'task-assign': {
         const taskId = this.paramOf(req, 'taskId');
         if (!taskId) throw new ForbiddenException('No task in scope for this key.');
+        const targetAgentId = this.bodyFieldOf(req, 'agentId');
+        this.assertValidUuids(req, [
+          ['taskId', taskId],
+          ['agentId', targetAgentId],
+        ]);
         const assignBasis = await this.assertMayAssign(
           agent,
           taskId,
-          this.bodyFieldOf(req, 'agentId'),
+          targetAgentId,
           this.bodyFieldOf(req, 'role'),
           new Date(),
         );
@@ -317,6 +341,7 @@ export class AgentTaskScopeGuard implements CanActivate {
       case 'task-workspace': {
         const taskId = this.paramOf(req, 'taskId');
         if (!taskId) throw new ForbiddenException('No task in scope for this key.');
+        this.assertValidUuids(req, [['taskId', taskId]]);
         const withhold = await this.assertTaskInWorkspace(agent, taskId);
         req.agentScope = { agentId: agent.id, kind, withholdFreeTextValues: withhold };
         return true;
@@ -326,6 +351,7 @@ export class AgentTaskScopeGuard implements CanActivate {
       case 'task-status': {
         const taskId = this.paramOf(req, 'taskId');
         if (!taskId) throw new ForbiddenException('No task in scope for this key.');
+        this.assertValidUuids(req, [['taskId', taskId]]);
         await this.assertCreatorOrExecutorOfTask(agent, taskId);
         // Carry authenticated workspace custody for services that recheck this
         // creator/executor predicate atomically. This grants no new operation.
@@ -335,12 +361,14 @@ export class AgentTaskScopeGuard implements CanActivate {
       case 'project-write': {
         const projectId = this.bodyFieldOf(req, 'projectId');
         if (!projectId) throw new ForbiddenException('No project in scope for this key.');
+        this.assertValidUuids(req, [['projectId', projectId]]);
         await this.assertProjectInWorkspace(agent, projectId);
         break;
       }
       case 'project': {
         const projectId = this.paramOf(req, 'projectId');
         if (!projectId) throw new ForbiddenException('No project in scope for this key.');
+        this.assertValidUuids(req, [['projectId', projectId]]);
         await this.assertProjectInWorkspace(agent, projectId);
         break;
       }
@@ -365,6 +393,7 @@ export class AgentTaskScopeGuard implements CanActivate {
       case 'project-index': {
         const projectId = this.paramOf(req, 'projectId');
         if (!projectId) throw new ForbiddenException('No project in scope for this key.');
+        this.assertValidUuids(req, [['projectId', projectId]]);
         await this.assertProjectInWorkspace(agent, projectId);
         const state = projectReadGrantState(agent.id, projectId, new Date(), this.projectReadGrants);
         if (state.kind === 'expired') {
@@ -447,6 +476,48 @@ export class AgentTaskScopeGuard implements CanActivate {
 
     req.agentScope = { agentId: agent.id, kind };
     return true;
+  }
+
+  /**
+   * H-Muneral-Brain-20261216-1 (58787dce): validate UUID syntax BEFORE Prisma
+   * queries and return RFC 9457 Problem Details (HTTP 400 INVALID_UUID) with
+   * field pointer(s). Syntactically malformed IDs cannot exist in Postgres UUID
+   * columns, so rejecting them early leaks zero existence/scope information while
+   * eliminating false HTTP 403s on short/malformed IDs. Valid nonexistent or
+   * foreign UUIDs continue to follow the existing 403/404 isolation contract.
+   */
+  private assertValidUuids(
+    req: AgentScopedRequest,
+    fields: ReadonlyArray<readonly [field: string, value: string | undefined]>,
+  ): void {
+    const errors: Array<{ field: string; code: 'INVALID_UUID'; detail: string }> = [];
+    for (const [field, value] of fields) {
+      if (value !== undefined && !isValidUuid(value)) {
+        errors.push({
+          field,
+          code: 'INVALID_UUID',
+          detail: `Field "${field}" must be a valid UUID.`,
+        });
+      }
+    }
+    if (errors.length === 0) return;
+    const detail =
+      errors.length === 1
+        ? errors[0].detail
+        : `Fields ${errors.map((e) => `"${e.field}"`).join(', ')} must be valid UUIDs.`;
+    const rawPath = typeof req.path === 'string' ? req.path : undefined;
+    const instance = rawPath && rawPath.startsWith('/') ? rawPath.slice(0, 256) : undefined;
+    throw new BadRequestException({
+      type: 'urn:muneral:error:invalid-uuid',
+      title: 'Invalid UUID',
+      status: 400,
+      detail,
+      ...(instance ? { instance } : {}),
+      code: 'INVALID_UUID',
+      field: errors[0].field,
+      message: detail,
+      errors,
+    });
   }
 
   private paramOf(req: AgentScopedRequest, name: string): string | undefined {

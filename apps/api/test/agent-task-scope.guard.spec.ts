@@ -2,7 +2,7 @@
 // exercises it through real HTTP against a real database; this one pins the
 // decision table, including the cases that are awkward to provoke over HTTP.
 
-import { ExecutionContext, ForbiddenException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ExecutionContext, ForbiddenException, NotFoundException } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { Agent } from '@prisma/client';
 import { AGENT_SCOPE_KEY } from '../src/auth/agent-scope.decorator.js';
@@ -19,8 +19,8 @@ import { jest as _jestRuntime } from '@jest/globals';
 const jest = _jestRuntime as unknown as typeof globalThis.jest;
 
 const AGENT = {
-  id: 'agent-1',
-  workspaceId: 'ws-1',
+  id: '40000000-0000-4000-8000-000000000001',
+  workspaceId: '30000000-0000-4000-8000-000000000001',
   name: 'aup-executor',
 } as unknown as Agent;
 
@@ -62,7 +62,7 @@ describe('AgentTaskScopeGuard', () => {
   });
 
   it('lets a JWT request through untouched and never queries for a scope', async () => {
-    const { ctx, req } = makeContext({ params: { taskId: 't-1' } });
+    const { ctx, req } = makeContext({ params: { taskId: '10000000-0000-4000-8000-000000000001' } });
 
     await expect(guard.canActivate(ctx)).resolves.toBe(true);
     expect(reflector.getAllAndOverride).not.toHaveBeenCalled();
@@ -73,7 +73,7 @@ describe('AgentTaskScopeGuard', () => {
 
   it('refuses an API key on a route that was never marked @AgentScope', async () => {
     reflector.getAllAndOverride.mockReturnValue(undefined);
-    const { ctx } = makeContext({ apiKeyAgent: AGENT, params: { taskId: 't-1' } });
+    const { ctx } = makeContext({ apiKeyAgent: AGENT, params: { taskId: '10000000-0000-4000-8000-000000000001' } });
 
     // Default-deny: an unmarked route is closed to keys the day it is added,
     // rather than open until somebody remembers to close it.
@@ -83,17 +83,17 @@ describe('AgentTaskScopeGuard', () => {
 
   it('admits an assigned agent to its own task and records the scope', async () => {
     reflector.getAllAndOverride.mockReturnValue('task');
-    prisma.task.findFirst.mockResolvedValue({ id: 't-1' });
-    const { ctx, req } = makeContext({ apiKeyAgent: AGENT, params: { taskId: 't-1' } });
+    prisma.task.findFirst.mockResolvedValue({ id: '10000000-0000-4000-8000-000000000001' });
+    const { ctx, req } = makeContext({ apiKeyAgent: AGENT, params: { taskId: '10000000-0000-4000-8000-000000000001' } });
 
     await expect(guard.canActivate(ctx)).resolves.toBe(true);
-    expect(req.agentScope).toEqual({ agentId: 'agent-1', kind: 'task' });
+    expect(req.agentScope).toEqual({ agentId: '40000000-0000-4000-8000-000000000001', kind: 'task' });
   });
 
   it('MUN-0051: asks ONE question for task — workspace, then assigned OR agent-created', async () => {
     reflector.getAllAndOverride.mockReturnValue('task');
-    prisma.task.findFirst.mockResolvedValue({ id: 't-1' });
-    const { ctx } = makeContext({ apiKeyAgent: AGENT, params: { taskId: 't-1' } });
+    prisma.task.findFirst.mockResolvedValue({ id: '10000000-0000-4000-8000-000000000001' });
+    const { ctx } = makeContext({ apiKeyAgent: AGENT, params: { taskId: '10000000-0000-4000-8000-000000000001' } });
 
     await guard.canActivate(ctx);
 
@@ -102,11 +102,11 @@ describe('AgentTaskScopeGuard', () => {
     // half needs actor_type 'agent' as well as the id.
     expect(prisma.task.findFirst).toHaveBeenCalledWith({
       where: {
-        id: 't-1',
-        project: { workspaceId: 'ws-1' },
+        id: '10000000-0000-4000-8000-000000000001',
+        project: { workspaceId: '30000000-0000-4000-8000-000000000001' },
         OR: [
-          { agents: { some: { agentId: 'agent-1' } } },
-          { createdById: 'agent-1', actorType: 'agent' },
+          { agents: { some: { agentId: '40000000-0000-4000-8000-000000000001' } } },
+          { createdById: '40000000-0000-4000-8000-000000000001', actorType: 'agent' },
         ],
       },
       select: { id: true },
@@ -117,18 +117,64 @@ describe('AgentTaskScopeGuard', () => {
   it('refuses an agent that neither is assigned to nor created the task', async () => {
     reflector.getAllAndOverride.mockReturnValue('task');
     prisma.task.findFirst.mockResolvedValue(null);
-    const { ctx } = makeContext({ apiKeyAgent: AGENT, params: { taskId: 't-9' } });
+    const { ctx } = makeContext({ apiKeyAgent: AGENT, params: { taskId: '10000000-0000-4000-8000-000000000009' } });
 
     await expect(guard.canActivate(ctx)).rejects.toThrow(ForbiddenException);
   });
 
-  it('answers a malformed task id the same way as an unassigned one', async () => {
+  it('returns HTTP 400 RFC 9457 INVALID_UUID with field pointer for malformed/short taskId before hitting Prisma (58787dce)', async () => {
     reflector.getAllAndOverride.mockReturnValue('task');
-    prisma.task.findFirst.mockRejectedValue(new Error('invalid input syntax for uuid'));
-    const { ctx } = makeContext({ apiKeyAgent: AGENT, params: { taskId: 'not-a-uuid' } });
+    for (const badId of ['not-a-uuid', '58787dce']) {
+      const { ctx } = makeContext({
+        apiKeyAgent: AGENT,
+        path: `/api/v1/tasks/${badId}`,
+        params: { taskId: badId },
+      });
+      let caught: unknown;
+      try {
+        await guard.canActivate(ctx);
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(BadRequestException);
+      expect((caught as BadRequestException).getResponse()).toMatchObject({
+        type: 'urn:muneral:error:invalid-uuid',
+        title: 'Invalid UUID',
+        status: 400,
+        code: 'INVALID_UUID',
+        field: 'taskId',
+        instance: `/api/v1/tasks/${badId}`,
+        errors: [{ field: 'taskId', code: 'INVALID_UUID' }],
+      });
+    }
+    expect(prisma.task.findFirst).not.toHaveBeenCalled();
+  });
 
-    // 403, not a 500 that tells the caller its id was at least well-formed.
-    await expect(guard.canActivate(ctx)).rejects.toThrow(ForbiddenException);
+  it('returns all invalid UUID fields together on multi-UUID routes (task-dependency / task-assign)', async () => {
+    reflector.getAllAndOverride.mockReturnValue('task-dependency');
+    const { ctx } = makeContext({
+      apiKeyAgent: AGENT,
+      path: '/api/v1/tasks/58787dce/dependencies',
+      params: { taskId: '58787dce' },
+      body: { toTaskId: 'bad-target', type: 'depends_on' },
+    });
+    let caught: unknown;
+    try {
+      await guard.canActivate(ctx);
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(BadRequestException);
+    expect((caught as BadRequestException).getResponse()).toMatchObject({
+      status: 400,
+      code: 'INVALID_UUID',
+      field: 'taskId',
+      errors: [
+        { field: 'taskId', code: 'INVALID_UUID' },
+        { field: 'toTaskId', code: 'INVALID_UUID' },
+      ],
+    });
+    expect(prisma.task.findFirst).not.toHaveBeenCalled();
   });
 
   it('refuses a task-scoped route that carries no task id at all', async () => {
@@ -149,16 +195,16 @@ describe('AgentTaskScopeGuard', () => {
   it('admits an UNASSIGNED agent to a task in its own workspace under task-workspace, and WITHHOLDS its free text', async () => {
     reflector.getAllAndOverride.mockReturnValue('task-workspace');
     prisma.task.findFirst
-      .mockResolvedValueOnce({ id: 't-1' }) // in the workspace
+      .mockResolvedValueOnce({ id: '10000000-0000-4000-8000-000000000001' }) // in the workspace
       .mockResolvedValueOnce(null); // not owned by this key
-    const { ctx, req } = makeContext({ apiKeyAgent: AGENT, params: { taskId: 't-1' } });
+    const { ctx, req } = makeContext({ apiKeyAgent: AGENT, params: { taskId: '10000000-0000-4000-8000-000000000001' } });
 
     await expect(guard.canActivate(ctx)).resolves.toBe(true);
     // No assignment lookup at all: this scope is the workspace boundary, and
     // narrowing the ROUTE to assignments is still a separate, evidenced change.
     expect(prisma.taskAgent.findFirst).not.toHaveBeenCalled();
     expect(prisma.task.findFirst).toHaveBeenNthCalledWith(1, {
-      where: { id: 't-1', project: { workspaceId: 'ws-1' } },
+      where: { id: '10000000-0000-4000-8000-000000000001', project: { workspaceId: '30000000-0000-4000-8000-000000000001' } },
       // A2-294: `projectId` left the select again — nothing reads it now that the
       // withholding does not depend on which project holds a grant. The where
       // clause, the workspace boundary itself, is what it has always been.
@@ -168,7 +214,7 @@ describe('AgentTaskScopeGuard', () => {
     // always issued: the default (empty) grant list no longer short-circuits it.
     expect(prisma.task.findFirst).toHaveBeenCalledTimes(2);
     expect(req.agentScope).toEqual({
-      agentId: 'agent-1',
+      agentId: '40000000-0000-4000-8000-000000000001',
       kind: 'task-workspace',
       withholdFreeTextValues: true,
     });
@@ -177,9 +223,9 @@ describe('AgentTaskScopeGuard', () => {
   it('does NOT withhold from a key that OWNS the task, with no grant list at all', async () => {
     reflector.getAllAndOverride.mockReturnValue('task-workspace');
     prisma.task.findFirst
-      .mockResolvedValueOnce({ id: 't-1' })
-      .mockResolvedValueOnce({ id: 't-1' }); // owned: creator or assignee
-    const { ctx, req } = makeContext({ apiKeyAgent: AGENT, params: { taskId: 't-1' } });
+      .mockResolvedValueOnce({ id: '10000000-0000-4000-8000-000000000001' })
+      .mockResolvedValueOnce({ id: '10000000-0000-4000-8000-000000000001' }); // owned: creator or assignee
+    const { ctx, req } = makeContext({ apiKeyAgent: AGENT, params: { taskId: '10000000-0000-4000-8000-000000000001' } });
 
     await expect(guard.canActivate(ctx)).resolves.toBe(true);
     expect(req.agentScope?.withholdFreeTextValues).toBe(false);
@@ -188,30 +234,30 @@ describe('AgentTaskScopeGuard', () => {
   it('refuses a task in another workspace with the same 404 a missing task gets', async () => {
     reflector.getAllAndOverride.mockReturnValue('task-workspace');
     prisma.task.findFirst.mockResolvedValue(null);
-    const { ctx } = makeContext({ apiKeyAgent: AGENT, params: { taskId: 't-elsewhere' } });
+    const { ctx } = makeContext({ apiKeyAgent: AGENT, params: { taskId: '10000000-0000-4000-8000-000000000099' } });
 
     await expect(guard.canActivate(ctx)).rejects.toThrow(NotFoundException);
   });
 
   it('admits a project in the agent workspace and records the scope to narrow by', async () => {
     reflector.getAllAndOverride.mockReturnValue('project');
-    prisma.project.findFirst.mockResolvedValue({ id: 'p-1' });
-    const { ctx, req } = makeContext({ apiKeyAgent: AGENT, params: { projectId: 'p-1' } });
+    prisma.project.findFirst.mockResolvedValue({ id: '20000000-0000-4000-8000-000000000001' });
+    const { ctx, req } = makeContext({ apiKeyAgent: AGENT, params: { projectId: '20000000-0000-4000-8000-000000000001' } });
 
     await expect(guard.canActivate(ctx)).resolves.toBe(true);
     expect(prisma.project.findFirst).toHaveBeenCalledWith({
-      where: { id: 'p-1', workspaceId: 'ws-1' },
+      where: { id: '20000000-0000-4000-8000-000000000001', workspaceId: '30000000-0000-4000-8000-000000000001' },
       select: { id: true },
     });
     // The handler must narrow by this; without it the route would answer with
     // the whole board.
-    expect(req.agentScope).toEqual({ agentId: 'agent-1', kind: 'project' });
+    expect(req.agentScope).toEqual({ agentId: '40000000-0000-4000-8000-000000000001', kind: 'project' });
   });
 
   it('answers 404 for a project outside the agent workspace', async () => {
     reflector.getAllAndOverride.mockReturnValue('project');
     prisma.project.findFirst.mockResolvedValue(null);
-    const { ctx } = makeContext({ apiKeyAgent: AGENT, params: { projectId: 'p-other' } });
+    const { ctx } = makeContext({ apiKeyAgent: AGENT, params: { projectId: '20000000-0000-4000-8000-0000000000ab' } });
 
     // The same answer a project id that never existed gets: a key cannot use
     // the difference to map another workspace.
@@ -221,19 +267,19 @@ describe('AgentTaskScopeGuard', () => {
   // --- MUN-0045: 'project-write' — POST /tasks, projectId in the BODY, not params
   it('admits a create inside the agent workspace, reading projectId from the body', async () => {
     reflector.getAllAndOverride.mockReturnValue('project-write');
-    prisma.project.findFirst.mockResolvedValue({ id: 'p-1' });
+    prisma.project.findFirst.mockResolvedValue({ id: '20000000-0000-4000-8000-000000000001' });
     const { ctx, req } = makeContext({
       apiKeyAgent: AGENT,
       params: {},
-      body: { projectId: 'p-1', title: 'AUP-3001' },
+      body: { projectId: '20000000-0000-4000-8000-000000000001', title: 'AUP-3001' },
     });
 
     await expect(guard.canActivate(ctx)).resolves.toBe(true);
     expect(prisma.project.findFirst).toHaveBeenCalledWith({
-      where: { id: 'p-1', workspaceId: 'ws-1' },
+      where: { id: '20000000-0000-4000-8000-000000000001', workspaceId: '30000000-0000-4000-8000-000000000001' },
       select: { id: true },
     });
-    expect(req.agentScope).toEqual({ agentId: 'agent-1', kind: 'project-write' });
+    expect(req.agentScope).toEqual({ agentId: '40000000-0000-4000-8000-000000000001', kind: 'project-write' });
   });
 
   it('the negative control: a key WITHOUT this scope still gets 403 on POST /tasks', async () => {
@@ -242,7 +288,7 @@ describe('AgentTaskScopeGuard', () => {
     const { ctx } = makeContext({
       apiKeyAgent: AGENT,
       params: {},
-      body: { projectId: 'p-1', title: 'AUP-3001' },
+      body: { projectId: '20000000-0000-4000-8000-000000000001', title: 'AUP-3001' },
     });
 
     await expect(guard.canActivate(ctx)).rejects.toThrow(ForbiddenException);
@@ -255,7 +301,7 @@ describe('AgentTaskScopeGuard', () => {
     const { ctx } = makeContext({
       apiKeyAgent: AGENT,
       params: {},
-      body: { projectId: 'p-elsewhere', title: 'x' },
+      body: { projectId: '20000000-0000-4000-8000-000000000099', title: 'x' },
     });
 
     await expect(guard.canActivate(ctx)).rejects.toThrow(NotFoundException);
@@ -272,21 +318,21 @@ describe('AgentTaskScopeGuard', () => {
   // --- MUN-0049: 'task-redaction' — POST /tasks/:taskId/redactions, bound like 'task'
   it('admits a redaction by the agent assigned to the task, under its own scope name', async () => {
     reflector.getAllAndOverride.mockReturnValue('task-redaction');
-    prisma.taskAgent.findFirst.mockResolvedValue({ taskId: 't-1' });
-    const { ctx, req } = makeContext({ apiKeyAgent: AGENT, params: { taskId: 't-1' } });
+    prisma.taskAgent.findFirst.mockResolvedValue({ taskId: '10000000-0000-4000-8000-000000000001' });
+    const { ctx, req } = makeContext({ apiKeyAgent: AGENT, params: { taskId: '10000000-0000-4000-8000-000000000001' } });
 
     await expect(guard.canActivate(ctx)).resolves.toBe(true);
     expect(prisma.taskAgent.findFirst).toHaveBeenCalledWith({
-      where: { agentId: 'agent-1', taskId: 't-1', task: { project: { workspaceId: 'ws-1' } } },
+      where: { agentId: '40000000-0000-4000-8000-000000000001', taskId: '10000000-0000-4000-8000-000000000001', task: { project: { workspaceId: '30000000-0000-4000-8000-000000000001' } } },
       select: { taskId: true },
     });
-    expect(req.agentScope).toEqual({ agentId: 'agent-1', kind: 'task-redaction' });
+    expect(req.agentScope).toEqual({ agentId: '40000000-0000-4000-8000-000000000001', kind: 'task-redaction' });
   });
 
   it('refuses a redaction by an agent not assigned to the task', async () => {
     reflector.getAllAndOverride.mockReturnValue('task-redaction');
     prisma.taskAgent.findFirst.mockResolvedValue(null);
-    const { ctx } = makeContext({ apiKeyAgent: AGENT, params: { taskId: 't-1' } });
+    const { ctx } = makeContext({ apiKeyAgent: AGENT, params: { taskId: '10000000-0000-4000-8000-000000000001' } });
 
     await expect(guard.canActivate(ctx)).rejects.toThrow(ForbiddenException);
   });
@@ -294,8 +340,8 @@ describe('AgentTaskScopeGuard', () => {
   // --- MUN-0050: 'task-status' — PATCH /tasks/:taskId/status, creator OR executor
   it('admits the status route by ONE query: workspace, then creator-or-executor', async () => {
     reflector.getAllAndOverride.mockReturnValue('task-status');
-    prisma.task.findFirst.mockResolvedValue({ id: 't-1' });
-    const { ctx, req } = makeContext({ apiKeyAgent: AGENT, params: { taskId: 't-1' } });
+    prisma.task.findFirst.mockResolvedValue({ id: '10000000-0000-4000-8000-000000000001' });
+    const { ctx, req } = makeContext({ apiKeyAgent: AGENT, params: { taskId: '10000000-0000-4000-8000-000000000001' } });
 
     await expect(guard.canActivate(ctx)).resolves.toBe(true);
     // The rule is the query: the workspace boundary is unconditional, the
@@ -303,11 +349,11 @@ describe('AgentTaskScopeGuard', () => {
     // the only two ways in. A lead or reviewer row does not match this.
     expect(prisma.task.findFirst).toHaveBeenCalledWith({
       where: {
-        id: 't-1',
-        project: { workspaceId: 'ws-1' },
+        id: '10000000-0000-4000-8000-000000000001',
+        project: { workspaceId: '30000000-0000-4000-8000-000000000001' },
         OR: [
-          { createdById: 'agent-1', actorType: 'agent' },
-          { agents: { some: { agentId: 'agent-1', role: 'executor' } } },
+          { createdById: '40000000-0000-4000-8000-000000000001', actorType: 'agent' },
+          { agents: { some: { agentId: '40000000-0000-4000-8000-000000000001', role: 'executor' } } },
         ],
       },
       select: { id: true },
@@ -315,27 +361,39 @@ describe('AgentTaskScopeGuard', () => {
     // No separate assignment lookup: 'task' semantics are not consulted.
     expect(prisma.taskAgent.findFirst).not.toHaveBeenCalled();
     expect(req.agentScope).toEqual({
-      agentId: 'agent-1',
+      agentId: '40000000-0000-4000-8000-000000000001',
       kind: 'task-status',
-      workspaceId: 'ws-1',
+      workspaceId: '30000000-0000-4000-8000-000000000001',
     });
   });
 
   it('refuses the status route when the agent neither created the task nor executes it', async () => {
     reflector.getAllAndOverride.mockReturnValue('task-status');
     prisma.task.findFirst.mockResolvedValue(null);
-    const { ctx, req } = makeContext({ apiKeyAgent: AGENT, params: { taskId: 't-1' } });
+    const { ctx, req } = makeContext({ apiKeyAgent: AGENT, params: { taskId: '10000000-0000-4000-8000-000000000001' } });
 
     await expect(guard.canActivate(ctx)).rejects.toThrow(ForbiddenException);
     expect(req.agentScope).toBeUndefined();
   });
 
-  it('answers a malformed task id on the status route with 403, not 500', async () => {
+  it('answers a malformed task id on the status route with 400 INVALID_UUID before Prisma (58787dce)', async () => {
     reflector.getAllAndOverride.mockReturnValue('task-status');
-    prisma.task.findFirst.mockRejectedValue(new Error('invalid input syntax for uuid'));
-    const { ctx } = makeContext({ apiKeyAgent: AGENT, params: { taskId: 'not-a-uuid' } });
+    const { ctx } = makeContext({ apiKeyAgent: AGENT, path: '/api/v1/tasks/not-a-uuid/status', params: { taskId: 'not-a-uuid' } });
 
-    await expect(guard.canActivate(ctx)).rejects.toThrow(ForbiddenException);
+    let caught: unknown;
+    try {
+      await guard.canActivate(ctx);
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(BadRequestException);
+    expect((caught as BadRequestException).getResponse()).toMatchObject({
+      type: 'urn:muneral:error:invalid-uuid',
+      status: 400,
+      code: 'INVALID_UUID',
+      field: 'taskId',
+    });
+    expect(prisma.task.findFirst).not.toHaveBeenCalled();
   });
 
   it('refuses a status route that carries no task id, without querying', async () => {
@@ -361,32 +419,32 @@ describe('AgentTaskScopeGuard', () => {
   // --- MUN-0051: 'task-assign' — POST /agents/tasks/:taskId/assign
   const OTHER_AGENT = '00000000-0000-4000-8000-0000000000b2';
   const assignCtx = (body: Record<string, unknown>, agent: Agent = AGENT) =>
-    makeContext({ apiKeyAgent: agent, params: { taskId: 't-1' }, body });
+    makeContext({ apiKeyAgent: agent, params: { taskId: '10000000-0000-4000-8000-000000000001' }, body });
   const taskRow = (over: { createdById?: string | null; actorType?: string; roles?: string[] } = {}) => ({
-    createdById: over.createdById === undefined ? 'someone-else' : over.createdById,
+    createdById: over.createdById === undefined ? '40000000-0000-4000-8000-000000000099' : over.createdById,
     actorType: over.actorType ?? 'human',
     agents: (over.roles ?? []).map((role) => ({ role })),
   });
 
   it('admits the creator to grant any role, and records the basis', async () => {
     reflector.getAllAndOverride.mockReturnValue('task-assign');
-    prisma.task.findFirst.mockResolvedValue(taskRow({ createdById: 'agent-1', actorType: 'agent' }));
+    prisma.task.findFirst.mockResolvedValue(taskRow({ createdById: '40000000-0000-4000-8000-000000000001', actorType: 'agent' }));
     prisma.agent.findFirst.mockResolvedValue({ id: OTHER_AGENT });
     const { ctx, req } = assignCtx({ agentId: OTHER_AGENT, role: 'lead' });
 
     await expect(guard.canActivate(ctx)).resolves.toBe(true);
-    expect(req.agentScope).toEqual({ agentId: 'agent-1', kind: 'task-assign', assignBasis: 'creator' });
+    expect(req.agentScope).toEqual({ agentId: '40000000-0000-4000-8000-000000000001', kind: 'task-assign', assignBasis: 'creator' });
     // The task question is bounded by the workspace; the assignee question too.
     expect(prisma.task.findFirst).toHaveBeenCalledWith({
-      where: { id: 't-1', project: { workspaceId: 'ws-1' } },
+      where: { id: '10000000-0000-4000-8000-000000000001', project: { workspaceId: '30000000-0000-4000-8000-000000000001' } },
       select: {
         createdById: true,
         actorType: true,
-        agents: { where: { agentId: 'agent-1' }, select: { role: true } },
+        agents: { where: { agentId: '40000000-0000-4000-8000-000000000001' }, select: { role: true } },
       },
     });
     expect(prisma.agent.findFirst).toHaveBeenCalledWith({
-      where: { id: OTHER_AGENT, workspaceId: 'ws-1' },
+      where: { id: OTHER_AGENT, workspaceId: '30000000-0000-4000-8000-000000000001' },
       select: { id: true },
     });
   });
@@ -419,7 +477,7 @@ describe('AgentTaskScopeGuard', () => {
       taskRow({ roles: ['reviewer'] }),
       taskRow(),
       // an agent id stored under a HUMAN actor type is not authorship
-      taskRow({ createdById: 'agent-1', actorType: 'human' }),
+      taskRow({ createdById: '40000000-0000-4000-8000-000000000001', actorType: 'human' }),
     ]) {
       prisma.task.findFirst.mockResolvedValue(row);
       const { ctx } = assignCtx({ agentId: OTHER_AGENT, role: 'reviewer' });
@@ -441,7 +499,7 @@ describe('AgentTaskScopeGuard', () => {
 
   it('refuses an assignee that is not an agent of the key workspace', async () => {
     reflector.getAllAndOverride.mockReturnValue('task-assign');
-    prisma.task.findFirst.mockResolvedValue(taskRow({ createdById: 'agent-1', actorType: 'agent' }));
+    prisma.task.findFirst.mockResolvedValue(taskRow({ createdById: '40000000-0000-4000-8000-000000000001', actorType: 'agent' }));
     prisma.agent.findFirst.mockResolvedValue(null);
     const { ctx } = assignCtx({ agentId: OTHER_AGENT, role: 'executor' });
 
@@ -450,7 +508,7 @@ describe('AgentTaskScopeGuard', () => {
 
   it('refuses an unknown role or a missing assignee even for the creator', async () => {
     reflector.getAllAndOverride.mockReturnValue('task-assign');
-    prisma.task.findFirst.mockResolvedValue(taskRow({ createdById: 'agent-1', actorType: 'agent' }));
+    prisma.task.findFirst.mockResolvedValue(taskRow({ createdById: '40000000-0000-4000-8000-000000000001', actorType: 'agent' }));
     prisma.agent.findFirst.mockResolvedValue({ id: OTHER_AGENT });
     await expect(guard.canActivate(assignCtx({ agentId: OTHER_AGENT, role: 'owner' }).ctx)).rejects.toThrow(
       ForbiddenException,
@@ -496,9 +554,9 @@ describe('AgentTaskScopeGuard', () => {
   // MUN-0052 — 'project-index': workspace, then a live grant for (agent, project).
   describe("'project-index'", () => {
     const GRANT = {
-      agentId: 'agent-1',
+      agentId: '40000000-0000-4000-8000-000000000001',
       agentName: 'aup-executor',
-      projectId: 'p-1',
+      projectId: '20000000-0000-4000-8000-000000000001',
       until: '2999-01-01T00:00:00Z',
       decision: 'DEC-TEST',
       evidence: 'unit',
@@ -512,14 +570,14 @@ describe('AgentTaskScopeGuard', () => {
 
     it('admits a key with a live grant for the project and hands the grant downstream', async () => {
       reflector.getAllAndOverride.mockReturnValue('project-index');
-      prisma.project.findFirst.mockResolvedValue({ id: 'p-1' });
-      const { ctx, req } = makeContext({ apiKeyAgent: AGENT, params: { projectId: 'p-1' } });
+      prisma.project.findFirst.mockResolvedValue({ id: '20000000-0000-4000-8000-000000000001' });
+      const { ctx, req } = makeContext({ apiKeyAgent: AGENT, params: { projectId: '20000000-0000-4000-8000-000000000001' } });
 
       await expect(indexGuard([GRANT]).canActivate(ctx)).resolves.toBe(true);
       expect(prisma.project.findFirst).toHaveBeenCalledWith(
-        expect.objectContaining({ where: { id: 'p-1', workspaceId: 'ws-1' } }),
+        expect.objectContaining({ where: { id: '20000000-0000-4000-8000-000000000001', workspaceId: '30000000-0000-4000-8000-000000000001' } }),
       );
-      expect(req.agentScope).toEqual({ agentId: 'agent-1', kind: 'project-index', projectReadGrant: GRANT });
+      expect(req.agentScope).toEqual({ agentId: '40000000-0000-4000-8000-000000000001', kind: 'project-index', projectReadGrant: GRANT });
     });
 
     // MUN-0055 (DEC-AUP-0033 R1) splits ONE case out of this equivalence
@@ -527,9 +585,9 @@ describe('AgentTaskScopeGuard', () => {
     // out of time. Everything else still answers the identical 404.
     it('answers 404 without a grant, with a grant for another project, and with a grant for another agent', async () => {
       reflector.getAllAndOverride.mockReturnValue('project-index');
-      prisma.project.findFirst.mockResolvedValue({ id: 'p-1' });
-      for (const grants of [[], [{ ...GRANT, projectId: 'p-2' }], [{ ...GRANT, agentId: 'agent-2' }]]) {
-        const { ctx, req } = makeContext({ apiKeyAgent: AGENT, params: { projectId: 'p-1' } });
+      prisma.project.findFirst.mockResolvedValue({ id: '20000000-0000-4000-8000-000000000001' });
+      for (const grants of [[], [{ ...GRANT, projectId: '20000000-0000-4000-8000-000000000002' }], [{ ...GRANT, agentId: '40000000-0000-4000-8000-000000000002' }]]) {
+        const { ctx, req } = makeContext({ apiKeyAgent: AGENT, params: { projectId: '20000000-0000-4000-8000-000000000001' } });
         await expect(indexGuard(grants).canActivate(ctx)).rejects.toThrow(NotFoundException);
         expect(req.agentScope).toBeUndefined();
       }
@@ -537,9 +595,9 @@ describe('AgentTaskScopeGuard', () => {
 
     it('answers 403 GRANT_EXPIRED — not 404 — when THIS key had a grant on THIS project and it lapsed', async () => {
       reflector.getAllAndOverride.mockReturnValue('project-index');
-      prisma.project.findFirst.mockResolvedValue({ id: 'p-1' });
+      prisma.project.findFirst.mockResolvedValue({ id: '20000000-0000-4000-8000-000000000001' });
       const expired = { ...GRANT, until: '2000-01-01T00:00:00Z', decision: 'DEC-TEST-OLD' };
-      const { ctx, req } = makeContext({ apiKeyAgent: AGENT, params: { projectId: 'p-1' } });
+      const { ctx, req } = makeContext({ apiKeyAgent: AGENT, params: { projectId: '20000000-0000-4000-8000-000000000001' } });
 
       const err = await indexGuard([expired]).canActivate(ctx).catch((e: unknown) => e);
       expect(err).toBeInstanceOf(ForbiddenException);
@@ -547,7 +605,7 @@ describe('AgentTaskScopeGuard', () => {
       expect((err as ForbiddenException).getResponse()).toEqual({
         code: 'GRANT_EXPIRED',
         message: expect.stringContaining('2000-01-01T00:00:00Z'),
-        projectId: 'p-1',
+        projectId: '20000000-0000-4000-8000-000000000001',
         until: '2000-01-01T00:00:00Z',
         decision: 'DEC-TEST-OLD',
       });
@@ -557,9 +615,9 @@ describe('AgentTaskScopeGuard', () => {
 
     it('an expired grant for ANOTHER project still answers the blanket 404, revealing no entry', async () => {
       reflector.getAllAndOverride.mockReturnValue('project-index');
-      prisma.project.findFirst.mockResolvedValue({ id: 'p-1' });
-      const expiredElsewhere = { ...GRANT, projectId: 'p-2', until: '2000-01-01T00:00:00Z' };
-      const { ctx } = makeContext({ apiKeyAgent: AGENT, params: { projectId: 'p-1' } });
+      prisma.project.findFirst.mockResolvedValue({ id: '20000000-0000-4000-8000-000000000001' });
+      const expiredElsewhere = { ...GRANT, projectId: '20000000-0000-4000-8000-000000000002', until: '2000-01-01T00:00:00Z' };
+      const { ctx } = makeContext({ apiKeyAgent: AGENT, params: { projectId: '20000000-0000-4000-8000-000000000001' } });
 
       await expect(indexGuard([expiredElsewhere]).canActivate(ctx)).rejects.toThrow(NotFoundException);
     });
@@ -568,7 +626,7 @@ describe('AgentTaskScopeGuard', () => {
       reflector.getAllAndOverride.mockReturnValue('project-index');
       prisma.project.findFirst.mockResolvedValue(null);
       const expired = { ...GRANT, until: '2000-01-01T00:00:00Z' };
-      const { ctx } = makeContext({ apiKeyAgent: AGENT, params: { projectId: 'p-1' } });
+      const { ctx } = makeContext({ apiKeyAgent: AGENT, params: { projectId: '20000000-0000-4000-8000-000000000001' } });
 
       // The workspace wall runs FIRST and must stay indistinguishable from an
       // unknown project: otherwise `grant_expired` would confirm, to a foreign
@@ -578,10 +636,10 @@ describe('AgentTaskScopeGuard', () => {
 
     it('with two entries for the same pair the LATEST window decides, and the refusal cites it', async () => {
       reflector.getAllAndOverride.mockReturnValue('project-index');
-      prisma.project.findFirst.mockResolvedValue({ id: 'p-1' });
+      prisma.project.findFirst.mockResolvedValue({ id: '20000000-0000-4000-8000-000000000001' });
       const older = { ...GRANT, until: '2000-01-01T00:00:00Z', decision: 'DEC-TEST-OLD' };
       const newer = { ...GRANT, until: '2020-01-01T00:00:00Z', decision: 'DEC-TEST-NEW' };
-      const { ctx } = makeContext({ apiKeyAgent: AGENT, params: { projectId: 'p-1' } });
+      const { ctx } = makeContext({ apiKeyAgent: AGENT, params: { projectId: '20000000-0000-4000-8000-000000000001' } });
 
       // Declared oldest-first on purpose: a plain `.find()` would cite the
       // superseded decision in the refusal a caller records as evidence.
@@ -607,7 +665,7 @@ describe('AgentTaskScopeGuard', () => {
     it('answers 404 for a project outside the workspace even when a grant names it', async () => {
       reflector.getAllAndOverride.mockReturnValue('project-index');
       prisma.project.findFirst.mockResolvedValue(null);
-      const { ctx } = makeContext({ apiKeyAgent: AGENT, params: { projectId: 'p-1' } });
+      const { ctx } = makeContext({ apiKeyAgent: AGENT, params: { projectId: '20000000-0000-4000-8000-000000000001' } });
 
       await expect(indexGuard([GRANT]).canActivate(ctx)).rejects.toThrow(NotFoundException);
     });
@@ -629,13 +687,13 @@ describe('AgentTaskScopeGuard', () => {
       it('withholds free text from a granted key on a task it does NOT own', async () => {
         reflector.getAllAndOverride.mockReturnValue('task-workspace');
         prisma.task.findFirst
-          .mockResolvedValueOnce({ id: 't-1', projectId: 'p-1' }) // in workspace
+          .mockResolvedValueOnce({ id: '10000000-0000-4000-8000-000000000001', projectId: '20000000-0000-4000-8000-000000000001' }) // in workspace
           .mockResolvedValueOnce(null); // not owned
-        const { ctx, req } = makeContext({ apiKeyAgent: AGENT, params: { taskId: 't-1' } });
+        const { ctx, req } = makeContext({ apiKeyAgent: AGENT, params: { taskId: '10000000-0000-4000-8000-000000000001' } });
 
         await expect(twGuard([GRANT]).canActivate(ctx)).resolves.toBe(true);
         expect(req.agentScope).toEqual({
-          agentId: 'agent-1',
+          agentId: '40000000-0000-4000-8000-000000000001',
           kind: 'task-workspace',
           withholdFreeTextValues: true,
         });
@@ -644,9 +702,9 @@ describe('AgentTaskScopeGuard', () => {
       it('does NOT withhold on a task the granted key owns', async () => {
         reflector.getAllAndOverride.mockReturnValue('task-workspace');
         prisma.task.findFirst
-          .mockResolvedValueOnce({ id: 't-1', projectId: 'p-1' })
-          .mockResolvedValueOnce({ id: 't-1' }); // owned
-        const { ctx, req } = makeContext({ apiKeyAgent: AGENT, params: { taskId: 't-1' } });
+          .mockResolvedValueOnce({ id: '10000000-0000-4000-8000-000000000001', projectId: '20000000-0000-4000-8000-000000000001' })
+          .mockResolvedValueOnce({ id: '10000000-0000-4000-8000-000000000001' }); // owned
+        const { ctx, req } = makeContext({ apiKeyAgent: AGENT, params: { taskId: '10000000-0000-4000-8000-000000000001' } });
 
         await expect(twGuard([GRANT]).canActivate(ctx)).resolves.toBe(true);
         expect(req.agentScope?.withholdFreeTextValues).toBe(false);
@@ -658,9 +716,9 @@ describe('AgentTaskScopeGuard', () => {
       it('withholds when the task is in a project the grant does not name', async () => {
         reflector.getAllAndOverride.mockReturnValue('task-workspace');
         prisma.task.findFirst
-          .mockResolvedValueOnce({ id: 't-9', projectId: 'p-OTHER' })
+          .mockResolvedValueOnce({ id: '10000000-0000-4000-8000-000000000009', projectId: '20000000-0000-4000-8000-0000000000AB' })
           .mockResolvedValueOnce(null); // not owned
-        const { ctx, req } = makeContext({ apiKeyAgent: AGENT, params: { taskId: 't-9' } });
+        const { ctx, req } = makeContext({ apiKeyAgent: AGENT, params: { taskId: '10000000-0000-4000-8000-000000000009' } });
 
         await expect(twGuard([GRANT]).canActivate(ctx)).resolves.toBe(true);
         expect(req.agentScope?.withholdFreeTextValues).toBe(true);
@@ -669,9 +727,9 @@ describe('AgentTaskScopeGuard', () => {
       it('withholds once the grant has expired — an expired grant entitles nothing', async () => {
         reflector.getAllAndOverride.mockReturnValue('task-workspace');
         prisma.task.findFirst
-          .mockResolvedValueOnce({ id: 't-1', projectId: 'p-1' })
+          .mockResolvedValueOnce({ id: '10000000-0000-4000-8000-000000000001', projectId: '20000000-0000-4000-8000-000000000001' })
           .mockResolvedValueOnce(null); // not owned
-        const { ctx, req } = makeContext({ apiKeyAgent: AGENT, params: { taskId: 't-1' } });
+        const { ctx, req } = makeContext({ apiKeyAgent: AGENT, params: { taskId: '10000000-0000-4000-8000-000000000001' } });
 
         await expect(
           twGuard([{ ...GRANT, until: '2000-01-01T00:00:00Z' }]).canActivate(ctx),
@@ -686,9 +744,9 @@ describe('AgentTaskScopeGuard', () => {
         const lists = [
           [] as (typeof GRANT)[],
           [GRANT],
-          [{ ...GRANT, projectId: 'p-OTHER' }],
+          [{ ...GRANT, projectId: '20000000-0000-4000-8000-0000000000AB' }],
           [{ ...GRANT, until: '2000-01-01T00:00:00Z' }],
-          [{ ...GRANT, agentId: 'someone-else' }],
+          [{ ...GRANT, agentId: '40000000-0000-4000-8000-000000000099' }],
         ];
         for (const owned of [false, true]) {
           const answers: (boolean | undefined)[] = [];
@@ -696,9 +754,9 @@ describe('AgentTaskScopeGuard', () => {
             jest.clearAllMocks();
             reflector.getAllAndOverride.mockReturnValue('task-workspace');
             prisma.task.findFirst
-              .mockResolvedValueOnce({ id: 't-1', projectId: 'p-1' })
-              .mockResolvedValueOnce(owned ? { id: 't-1' } : null);
-            const { ctx, req } = makeContext({ apiKeyAgent: AGENT, params: { taskId: 't-1' } });
+              .mockResolvedValueOnce({ id: '10000000-0000-4000-8000-000000000001', projectId: '20000000-0000-4000-8000-000000000001' })
+              .mockResolvedValueOnce(owned ? { id: '10000000-0000-4000-8000-000000000001' } : null);
+            const { ctx, req } = makeContext({ apiKeyAgent: AGENT, params: { taskId: '10000000-0000-4000-8000-000000000001' } });
             await expect(twGuard(list).canActivate(ctx)).resolves.toBe(true);
             answers.push(req.agentScope?.withholdFreeTextValues);
           }
@@ -711,7 +769,7 @@ describe('AgentTaskScopeGuard', () => {
     it('the default grant list is consulted by no other scope kind', async () => {
       reflector.getAllAndOverride.mockReturnValue('task');
       prisma.task.findFirst.mockResolvedValue(null);
-      const { ctx } = makeContext({ apiKeyAgent: { ...AGENT, id: GRANT.agentId } as unknown as Agent, params: { taskId: 't-1' } });
+      const { ctx } = makeContext({ apiKeyAgent: { ...AGENT, id: GRANT.agentId } as unknown as Agent, params: { taskId: '10000000-0000-4000-8000-000000000001' } });
 
       await expect(indexGuard([GRANT]).canActivate(ctx)).rejects.toThrow(ForbiddenException);
     });
@@ -719,8 +777,8 @@ describe('AgentTaskScopeGuard', () => {
 
   it('reads the scope from the handler first, then the controller', async () => {
     reflector.getAllAndOverride.mockReturnValue('task');
-    prisma.task.findFirst.mockResolvedValue({ id: 't-1' });
-    const { ctx } = makeContext({ apiKeyAgent: AGENT, params: { taskId: 't-1' } });
+    prisma.task.findFirst.mockResolvedValue({ id: '10000000-0000-4000-8000-000000000001' });
+    const { ctx } = makeContext({ apiKeyAgent: AGENT, params: { taskId: '10000000-0000-4000-8000-000000000001' } });
 
     await guard.canActivate(ctx);
 

@@ -296,9 +296,14 @@ describe('MUN-0052 — project task index for granted agent keys (e2e)', () => {
     // a grant that names another workspace's project admits nothing there
     grant('reader', foreignProjectId);
     expect(shapeOf(await index(foreignProjectId, keys.reader), foreignProjectId)).toEqual(reference);
-    // a malformed id
-    const malformed = await index('not-a-uuid', keys.reader);
-    expect(shapeOf(malformed, 'not-a-uuid')).toEqual(reference);
+    // a malformed id returns 400 INVALID_UUID before Prisma (58787dce), still logging 0 reads
+    const malformed = await index('not-a-uuid', keys.reader).expect(400);
+    expect(malformed.body).toMatchObject({
+      type: 'urn:muneral:error:invalid-uuid',
+      status: 400,
+      code: 'INVALID_UUID',
+      field: 'projectId',
+    });
 
     expect(
       await prisma.activityLog.count({ where: { action: PROJECT_INDEX_READ_ACTION, workspaceId: { in: [workspaceId, otherWorkspaceId] } } }),

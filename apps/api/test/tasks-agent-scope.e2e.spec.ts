@@ -265,7 +265,7 @@ describe('Agent-key scope on /tasks (e2e)', () => {
       .expect(403);
   });
 
-  it('preserves task-scope 403 for non-owned, foreign, missing, and malformed identity ids', async () => {
+  it('preserves task-scope 403 for non-owned, foreign, and missing valid UUIDs while returning 400 INVALID_UUID for malformed/short ids (58787dce)', async () => {
     const task = await createTask();
     await assign(task.id);
     // Construct each Supertest request inside the await loop. Eager array
@@ -276,7 +276,6 @@ describe('Agent-key scope on /tasks (e2e)', () => {
       { path: `/tasks/${task.id}/identity`, auth: strangerKey },
       { path: `/tasks/${task.id}/identity`, auth: foreignKey },
       { path: `/tasks/${uuidv4()}/identity`, auth: assignedKey },
-      { path: '/tasks/not-a-uuid/identity', auth: assignedKey },
     ];
     for (const attempt of attempts) {
       const res = await supertest(app.getHttpServer())
@@ -284,6 +283,34 @@ describe('Agent-key scope on /tasks (e2e)', () => {
         .set('Authorization', `Bearer ${attempt.auth}`)
         .expect(403);
       expect(res.body).not.toHaveProperty('projectId');
+    }
+    for (const badId of ['not-a-uuid', '58787dce']) {
+      const rId = await supertest(app.getHttpServer())
+        .get(`/tasks/${badId}/identity`)
+        .set('Authorization', `Bearer ${assignedKey}`)
+        .expect(400);
+      expect(rId.body).toMatchObject({ type: 'urn:muneral:error:invalid-uuid', status: 400, code: 'INVALID_UUID', field: 'taskId' });
+      expect(rId.body).not.toHaveProperty('projectId');
+
+      const rGet = await supertest(app.getHttpServer())
+        .get(`/tasks/${badId}`)
+        .set('Authorization', `Bearer ${assignedKey}`)
+        .expect(400);
+      expect(rGet.body).toMatchObject({ status: 400, code: 'INVALID_UUID', field: 'taskId' });
+
+      const rStatus = await supertest(app.getHttpServer())
+        .patch(`/tasks/${badId}/status`)
+        .set('Authorization', `Bearer ${assignedKey}`)
+        .send({ status: 'in_progress' })
+        .expect(400);
+      expect(rStatus.body).toMatchObject({ status: 400, code: 'INVALID_UUID', field: 'taskId' });
+
+      const rComment = await supertest(app.getHttpServer())
+        .post(`/tasks/${badId}/comments`)
+        .set('Authorization', `Bearer ${assignedKey}`)
+        .send({ body: 'probe' })
+        .expect(400);
+      expect(rComment.body).toMatchObject({ status: 400, code: 'INVALID_UUID', field: 'taskId' });
     }
   });
 

@@ -22,11 +22,11 @@ import type { TaskEvidenceService } from '../src/tasks/evidence/task-evidence.se
 import { jest as _jestRuntime } from '@jest/globals';
 const jest = _jestRuntime as unknown as typeof globalThis.jest;
 
-const AGENT = { id: 'agent-1', workspaceId: 'workspace-1', name: 'reader' } as unknown as Agent;
+const AGENT = { id: '40000000-0000-4000-8000-000000000001', workspaceId: '30000000-0000-4000-8000-000000000001', name: 'reader' } as unknown as Agent;
 const GRANT: ProjectReadGrantEntry = {
-  agentId: 'agent-1',
+  agentId: '40000000-0000-4000-8000-000000000001',
   agentName: 'reader',
-  projectId: 'project-1',
+  projectId: '20000000-0000-4000-8000-000000000001',
   until: '2999-01-01T00:00:00Z',
   decision: 'DEC-TEST',
   evidence: 'unit',
@@ -42,7 +42,7 @@ function guardContext(
   };
   const request = {
     method,
-    params: { taskId: 'task-1' },
+    params: { taskId: '10000000-0000-4000-8000-000000000001' },
     apiKeyAgent: AGENT,
   } as unknown as AgentScopedRequest;
   const context = {
@@ -70,35 +70,35 @@ describe('project-granted GET /tasks/:taskId metadata', () => {
     const { guard, context, request, prisma } = guardContext([GRANT]);
     prisma.task.findFirst
       .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce({ id: 'task-1', projectId: 'project-1' });
+      .mockResolvedValueOnce({ id: '10000000-0000-4000-8000-000000000001', projectId: '20000000-0000-4000-8000-000000000001' });
 
     await expect(guard.canActivate(context)).resolves.toBe(true);
     expect(prisma.task.findFirst).toHaveBeenNthCalledWith(1, {
       where: {
-        id: 'task-1',
-        project: { workspaceId: 'workspace-1' },
+        id: '10000000-0000-4000-8000-000000000001',
+        project: { workspaceId: '30000000-0000-4000-8000-000000000001' },
         OR: [
-          { agents: { some: { agentId: 'agent-1' } } },
-          { createdById: 'agent-1', actorType: 'agent' },
+          { agents: { some: { agentId: '40000000-0000-4000-8000-000000000001' } } },
+          { createdById: '40000000-0000-4000-8000-000000000001', actorType: 'agent' },
         ],
       },
       select: { id: true },
     });
     expect(prisma.task.findFirst).toHaveBeenNthCalledWith(2, {
-      where: { id: 'task-1', project: { workspaceId: 'workspace-1' } },
+      where: { id: '10000000-0000-4000-8000-000000000001', project: { workspaceId: '30000000-0000-4000-8000-000000000001' } },
       select: { id: true, projectId: true },
     });
-    expect(request.projectTaskMetadataRead).toEqual({ projectId: 'project-1', grant: GRANT });
-    expect(request.agentScope).toEqual({ agentId: 'agent-1', kind: 'task', workspaceId: 'workspace-1' });
+    expect(request.projectTaskMetadataRead).toEqual({ projectId: '20000000-0000-4000-8000-000000000001', grant: GRANT });
+    expect(request.agentScope).toEqual({ agentId: '40000000-0000-4000-8000-000000000001', kind: 'task', workspaceId: '30000000-0000-4000-8000-000000000001' });
   });
 
   it('preserves the full assigned/creator path without requiring a project grant', async () => {
     const { guard, context, request, prisma } = guardContext([]);
-    prisma.task.findFirst.mockResolvedValueOnce({ id: 'task-1' });
+    prisma.task.findFirst.mockResolvedValueOnce({ id: '10000000-0000-4000-8000-000000000001' });
 
     await expect(guard.canActivate(context)).resolves.toBe(true);
     expect(prisma.task.findFirst).toHaveBeenCalledTimes(1);
-    expect(request.agentScope).toEqual({ agentId: 'agent-1', kind: 'task', workspaceId: 'workspace-1' });
+    expect(request.agentScope).toEqual({ agentId: '40000000-0000-4000-8000-000000000001', kind: 'task', workspaceId: '30000000-0000-4000-8000-000000000001' });
     expect(request.projectTaskMetadataRead).toBeUndefined();
   });
 
@@ -125,13 +125,13 @@ describe('project-granted GET /tasks/:taskId metadata', () => {
   it('denies no grant, another agent, and another project with the legacy 403', async () => {
     for (const grants of [
       [],
-      [{ ...GRANT, agentId: 'agent-2' }],
-      [{ ...GRANT, projectId: 'project-2' }],
+      [{ ...GRANT, agentId: '40000000-0000-4000-8000-000000000002' }],
+      [{ ...GRANT, projectId: '20000000-0000-4000-8000-000000000002' }],
     ]) {
       const { guard, context, prisma, request } = guardContext(grants);
       prisma.task.findFirst
         .mockResolvedValueOnce(null)
-        .mockResolvedValueOnce({ id: 'task-1', projectId: 'project-1' });
+        .mockResolvedValueOnce({ id: '10000000-0000-4000-8000-000000000001', projectId: '20000000-0000-4000-8000-000000000001' });
 
       await expect(guard.canActivate(context)).rejects.toBeInstanceOf(ForbiddenException);
       expect(request.projectTaskMetadataRead).toBeUndefined();
@@ -143,12 +143,12 @@ describe('project-granted GET /tasks/:taskId metadata', () => {
     const expiredCase = guardContext([expired]);
     expiredCase.prisma.task.findFirst
       .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce({ id: 'task-1', projectId: 'project-1' });
+      .mockResolvedValueOnce({ id: '10000000-0000-4000-8000-000000000001', projectId: '20000000-0000-4000-8000-000000000001' });
     const expiredError = await expiredCase.guard.canActivate(expiredCase.context).catch((error: unknown) => error);
     expect(expiredError).toBeInstanceOf(ForbiddenException);
     expect((expiredError as ForbiddenException).getResponse()).toMatchObject({
       code: 'GRANT_EXPIRED',
-      projectId: 'project-1',
+      projectId: '20000000-0000-4000-8000-000000000001',
     });
 
     const outsideWorkspace = guardContext([GRANT]);
@@ -163,7 +163,7 @@ describe('TasksService.findOneForProjectReadGrant', () => {
     const prisma = {
       task: {
         findFirst: jest.fn().mockResolvedValue({
-          id: 'task-1', projectId: 'project-1', title: 'title', description: 'description', status: 'todo',
+          id: '10000000-0000-4000-8000-000000000001', projectId: '20000000-0000-4000-8000-000000000001', title: 'title', description: 'description', status: 'todo',
         }),
       },
       activityLog: { create: jest.fn().mockResolvedValue({ id: 'audit-1' }) },
@@ -182,11 +182,11 @@ describe('TasksService.findOneForProjectReadGrant', () => {
   it('rechecks the live grant in the service and queries only exact project/workspace metadata', async () => {
     const { prisma, service } = serviceFor();
     const result = await service.findOneForProjectReadGrant(
-      'task-1', 'project-1', 'workspace-1', 'agent-1', GRANT,
+      '10000000-0000-4000-8000-000000000001', '20000000-0000-4000-8000-000000000001', '30000000-0000-4000-8000-000000000001', '40000000-0000-4000-8000-000000000001', GRANT,
     );
 
     expect(prisma.task.findFirst).toHaveBeenCalledWith({
-      where: { id: 'task-1', projectId: 'project-1', project: { workspaceId: 'workspace-1' } },
+      where: { id: '10000000-0000-4000-8000-000000000001', projectId: '20000000-0000-4000-8000-000000000001', project: { workspaceId: '30000000-0000-4000-8000-000000000001' } },
       select: { id: true, projectId: true, title: true, description: true, status: true },
     });
     expect(Object.keys(result).sort()).toEqual([
@@ -194,12 +194,12 @@ describe('TasksService.findOneForProjectReadGrant', () => {
     ]);
     expect(prisma.activityLog.create).toHaveBeenCalledWith({
       data: {
-        workspaceId: 'workspace-1',
+        workspaceId: '30000000-0000-4000-8000-000000000001',
         taskId: null,
         actorType: 'agent',
-        actorId: 'agent-1',
+        actorId: '40000000-0000-4000-8000-000000000001',
         action: PROJECT_INDEX_READ_ACTION,
-        payload: { projectId: 'project-1', decision: 'DEC-TEST', rowCount: 1 },
+        payload: { projectId: '20000000-0000-4000-8000-000000000001', decision: 'DEC-TEST', rowCount: 1 },
       },
       select: { id: true },
     });
@@ -218,7 +218,7 @@ describe('TasksService.findOneForProjectReadGrant', () => {
       [expired],
     );
     await expect(staleService.findOneForProjectReadGrant(
-      'task-1', 'project-1', 'workspace-1', 'agent-1', expired,
+      '10000000-0000-4000-8000-000000000001', '20000000-0000-4000-8000-000000000001', '30000000-0000-4000-8000-000000000001', '40000000-0000-4000-8000-000000000001', expired,
     )).rejects.toBeInstanceOf(ForbiddenException);
     expect(prisma.task.findFirst).not.toHaveBeenCalled();
     expect(prisma.activityLog.create).not.toHaveBeenCalled();
@@ -228,21 +228,21 @@ describe('TasksService.findOneForProjectReadGrant', () => {
     const missing = serviceFor();
     missing.prisma.task.findFirst.mockResolvedValue(null);
     await expect(missing.service.findOneForProjectReadGrant(
-      'task-1', 'project-1', 'workspace-1', 'agent-1', GRANT,
+      '10000000-0000-4000-8000-000000000001', '20000000-0000-4000-8000-000000000001', '30000000-0000-4000-8000-000000000001', '40000000-0000-4000-8000-000000000001', GRANT,
     )).rejects.toBeInstanceOf(ForbiddenException);
     expect(missing.prisma.activityLog.create).not.toHaveBeenCalled();
 
     const auditFailure = serviceFor();
     auditFailure.prisma.activityLog.create.mockRejectedValue(new Error('audit unavailable'));
     await expect(auditFailure.service.findOneForProjectReadGrant(
-      'task-1', 'project-1', 'workspace-1', 'agent-1', GRANT,
+      '10000000-0000-4000-8000-000000000001', '20000000-0000-4000-8000-000000000001', '30000000-0000-4000-8000-000000000001', '40000000-0000-4000-8000-000000000001', GRANT,
     )).rejects.toThrow('audit unavailable');
   });
 });
 
 describe('TasksController.findOne compatibility', () => {
   it('routes only an internal grant context to the minimal response; assigned and human calls retain full findOne', async () => {
-    const metadata = { id: 'task-1', projectId: 'project-1', title: 'title', description: 'description', status: 'todo', auditEventId: 'audit-1' };
+    const metadata = { id: '10000000-0000-4000-8000-000000000001', projectId: '20000000-0000-4000-8000-000000000001', title: 'title', description: 'description', status: 'todo', auditEventId: 'audit-1' };
     const fullTask = { ...metadata, auditEventId: undefined, contractDigest: null };
     const service = {
       findOne: jest.fn().mockResolvedValue(fullTask),
@@ -258,26 +258,26 @@ describe('TasksController.findOne compatibility', () => {
     );
     const response = { setHeader: jest.fn(), status: jest.fn() };
     const granted = {
-      actor: { type: 'agent', id: 'agent-1' },
-      agentScope: { agentId: 'agent-1', kind: 'task', workspaceId: 'workspace-1' },
-      projectTaskMetadataRead: { projectId: 'project-1', grant: GRANT },
+      actor: { type: 'agent', id: '40000000-0000-4000-8000-000000000001' },
+      agentScope: { agentId: '40000000-0000-4000-8000-000000000001', kind: 'task', workspaceId: '30000000-0000-4000-8000-000000000001' },
+      projectTaskMetadataRead: { projectId: '20000000-0000-4000-8000-000000000001', grant: GRANT },
     } as never;
 
-    await expect(controller.findOne('task-1', granted, undefined, response as never)).resolves.toEqual(metadata);
+    await expect(controller.findOne('10000000-0000-4000-8000-000000000001', granted, undefined, response as never)).resolves.toEqual(metadata);
     expect(service.findOneForProjectReadGrant).toHaveBeenCalledWith(
-      'task-1', 'project-1', 'workspace-1', 'agent-1', GRANT,
+      '10000000-0000-4000-8000-000000000001', '20000000-0000-4000-8000-000000000001', '30000000-0000-4000-8000-000000000001', '40000000-0000-4000-8000-000000000001', GRANT,
     );
     expect(service.findOne).not.toHaveBeenCalled();
 
     const assigned = {
-      actor: { type: 'agent', id: 'agent-1' },
-      agentScope: { agentId: 'agent-1', kind: 'task', workspaceId: 'workspace-1' },
+      actor: { type: 'agent', id: '40000000-0000-4000-8000-000000000001' },
+      agentScope: { agentId: '40000000-0000-4000-8000-000000000001', kind: 'task', workspaceId: '30000000-0000-4000-8000-000000000001' },
     } as never;
-    await expect(controller.findOne('task-1', assigned, undefined, response as never)).resolves.toEqual(fullTask);
-    expect(service.findOne).toHaveBeenCalledWith('task-1', undefined);
+    await expect(controller.findOne('10000000-0000-4000-8000-000000000001', assigned, undefined, response as never)).resolves.toEqual(fullTask);
+    expect(service.findOne).toHaveBeenCalledWith('10000000-0000-4000-8000-000000000001', undefined);
 
     const human = { actor: { type: 'human', id: 'user-1' } } as never;
-    await expect(controller.findOne('task-1', human, undefined, response as never)).resolves.toEqual(fullTask);
-    expect(service.findOne).toHaveBeenLastCalledWith('task-1', 'user-1');
+    await expect(controller.findOne('10000000-0000-4000-8000-000000000001', human, undefined, response as never)).resolves.toEqual(fullTask);
+    expect(service.findOne).toHaveBeenLastCalledWith('10000000-0000-4000-8000-000000000001', 'user-1');
   });
 });

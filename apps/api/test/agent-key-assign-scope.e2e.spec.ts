@@ -194,9 +194,10 @@ describe('MUN-0051 — agent-key assign scope, creator read, keyed key lookup (e
     await assign(task.id, keys.foreign, ids.foreign, 'executor').expect(403);
     await assign(task.id, keys.creator, ids.foreign, 'reviewer').expect(403);
     expect(await rowOf(task.id, ids.foreign)).toBeNull();
-    // unknown and malformed task ids answer like a foreign one
+    // unknown valid UUID still answers 403 like a foreign one; malformed UUID returns 400 INVALID_UUID (58787dce)
     await assign(uuidv4(), keys.creator, ids.target, 'reviewer').expect(403);
-    await assign('not-a-uuid', keys.creator, ids.target, 'reviewer').expect(403);
+    const badAssign = await assign('not-a-uuid', keys.creator, ids.target, 'reviewer').expect(400);
+    expect(badAssign.body).toMatchObject({ code: 'INVALID_UUID', field: 'taskId', status: 400 });
   });
 
   it('a human-created task: no agent key assigns on it; a JWT still does, recorded with basis jwt', async () => {
