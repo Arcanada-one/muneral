@@ -1164,3 +1164,19 @@ model BudgetLedgerEntry {
   @@index([reservationId], map: "idx_budget_ledger_entries_reservation")
   @@map("budget_ledger_entries")
 }
+
+/// b0b8992f / TRIAL #58: Workspace+actor scoped first-write Idempotency-Key replay store
+/// for POST /api/v1/tasks (draft-ietf-httpapi-idempotency-key-header-09).
+model TaskCreateIdempotencyRecord {
+  id             String   @id @default(uuid()) @db.Uuid
+  workspaceId    String   @map("workspace_id") @db.Uuid
+  actorId        String   @map("actor_id") @db.Uuid
+  idempotencyKey String   @map("idempotency_key") @db.VarChar(200)
+  requestDigest  String   @map("request_digest") @db.VarChar(64)
+  taskId         String   @map("task_id") @db.Uuid
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz()
+
+  @@unique([workspaceId, actorId, idempotencyKey], map: "task_create_idempotency_workspace_actor_key_idx")
+  @@index([taskId], map: "task_create_idempotency_task_id_idx")
+  @@map("task_create_idempotency_records")
+}

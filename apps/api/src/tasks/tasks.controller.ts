@@ -45,6 +45,7 @@ import {
 import { AddDependencyDto } from './dto/add-dependency.dto.js';
 import { CreateChecklistItemDto } from './dto/create-checklist-item.dto.js';
 import { AddCommentDto } from './dto/add-comment.dto.js';
+import { parseTaskCreateIdempotencyKey } from './task-create-idempotency.js';
 import { JwtOrApiKeyGuard } from '../auth/guards/jwt-or-api-key.guard.js';
 import { AgentTaskScopeGuard } from '../auth/guards/agent-task-scope.guard.js';
 import { HumanTaskReadGuard } from '../auth/guards/human-task-read.guard.js';
@@ -162,8 +163,32 @@ export class TasksController {
    *  no field a caller could use to claim a different principal. */
   @Post()
   @AgentScope('project-write')
-  create(@Req() req: AuthRequest, @Body() dto: CreateTaskDto) {
-    return this.tasksService.create(req.actor, dto);
+  async create(
+    @Req() req: AuthRequest,
+    @Body() dto: CreateTaskDto,
+    @Headers('idempotency-key') idempotencyKeyHeader?: string | string[],
+    @Headers('x-idempotency-key') xIdempotencyKeyHeader?: string | string[],
+    @Res({ passthrough: true }) res?: Response,
+  ) {
+    const idempotencyKey = parseTaskCreateIdempotencyKey(
+      idempotencyKeyHeader,
+      xIdempotencyKeyHeader,
+    );
+    const { task, isReplay } = await this.tasksService.createWithIdempotency(
+      req.actor,
+      dto,
+      idempotencyKey,
+    );
+    if (idempotencyKey && res) {
+      res.setHeader('Idempotency-Key', idempotencyKey);
+    }
+    if (isReplay) {
+      res?.status(HttpStatus.OK);
+      res?.setHeader('Idempotency-Replayed', 'true');
+      return { ...task, is_replay: true };
+    }
+    res?.status(HttpStatus.CREATED);
+    return task;
   }
 
   // Declared BEFORE `@Get(':taskId')`: Nest matches in declaration order, so

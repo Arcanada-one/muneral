@@ -60,6 +60,10 @@ import {
   type TransitionReport,
   type TransitionReportWindow,
 } from './transition-report.report.js';
+import {
+  computeTaskCreateRequestDigest,
+  idempotencyPayloadMismatchException,
+} from './task-create-idempotency.js';
 
 /** MUN-0052: the activity action one task-index read records. */
 export const PROJECT_INDEX_READ_ACTION = 'project:index_read';
@@ -167,6 +171,15 @@ export class TasksService {
   }
 
   async create(actor: Actor, dto: CreateTaskDto) {
+    const { task } = await this.createWithIdempotency(actor, dto, null);
+    return task;
+  }
+
+  async createWithIdempotency(
+    actor: Actor,
+    dto: CreateTaskDto,
+    idempotencyKey: string | null,
+  ) {
     const project = await this.prisma.project.findUnique({
       where: { id: dto.projectId },
     });
@@ -174,69 +187,161 @@ export class TasksService {
       throw new NotFoundException('Project not found');
     }
 
-    // All mutations (task create + field-state + activity) in one transaction.
-    // kanbanService.notify is post-commit (side-effect outside tx).
-    const task = await this.prisma.$transaction(
-      async (tx) => {
-        const created = await tx.task.create({
-          data: {
-            projectId: dto.projectId,
-            sprintId: dto.sprintId ?? null,
-            parentId: dto.parentId ?? null,
-            title: dto.title,
-            description: dto.description ?? null,
-            status: dto.status ?? 'todo',
-            priority: dto.priority ?? 'medium',
-            dueDate: dto.dueDate ?? null,
-            estimateHours:
-              dto.estimateHours != null
-                ? new Prisma.Decimal(dto.estimateHours)
-                : null,
-            contractDigest: dto.contractDigest ?? null,
-            createdById: actor.id,
-            actorType: actor.type,
-          },
-        });
+    const requestDigest = idempotencyKey
+      ? computeTaskCreateRequestDigest(dto)
+      : null;
 
-        // Save tags
-        if (dto.tags?.length) {
-          await tx.taskTag.createMany({
-            data: dto.tags.map((tag) => ({ taskId: created.id, tag })),
+    const lookupReplay = async (
+      client: Prisma.TransactionClient | PrismaService,
+    ) => {
+      if (!idempotencyKey || !requestDigest) return null;
+      const rows = await client.$queryRaw<
+        Array<{ task_id: string; request_digest: string }>
+      >(Prisma.sql`
+        SELECT task_id, request_digest
+        FROM task_create_idempotency_records
+        WHERE workspace_id = ${project.workspaceId}::uuid
+          AND actor_id = ${actor.id}::uuid
+          AND idempotency_key = ${idempotencyKey}
+        LIMIT 1
+      `);
+      const existing = rows[0];
+      if (!existing) return null;
+      if (existing.request_digest !== requestDigest) {
+        throw idempotencyPayloadMismatchException(idempotencyKey);
+      }
+      const existingTask = await client.task.findUnique({
+        where: { id: existing.task_id },
+      });
+      if (!existingTask) return null;
+      return existingTask;
+    };
+
+    const runCreateTransaction = async () => {
+      return this.prisma.$transaction(
+        async (tx) => {
+          if (idempotencyKey && requestDigest) {
+            const replayed = await lookupReplay(tx);
+            if (replayed) {
+              return { task: replayed, isReplay: true };
+            }
+          }
+
+          const created = await tx.task.create({
+            data: {
+              projectId: dto.projectId,
+              sprintId: dto.sprintId ?? null,
+              parentId: dto.parentId ?? null,
+              title: dto.title,
+              description: dto.description ?? null,
+              status: dto.status ?? 'todo',
+              priority: dto.priority ?? 'medium',
+              dueDate: dto.dueDate ?? null,
+              estimateHours:
+                dto.estimateHours != null
+                  ? new Prisma.Decimal(dto.estimateHours)
+                  : null,
+              contractDigest: dto.contractDigest ?? null,
+              createdById: actor.id,
+              actorType: actor.type,
+            },
           });
+
+          if (idempotencyKey && requestDigest) {
+            await tx.$executeRaw(Prisma.sql`
+              INSERT INTO task_create_idempotency_records (
+                id,
+                workspace_id,
+                actor_id,
+                idempotency_key,
+                request_digest,
+                task_id
+              ) VALUES (
+                ${randomUUID()}::uuid,
+                ${project.workspaceId}::uuid,
+                ${actor.id}::uuid,
+                ${idempotencyKey},
+                ${requestDigest},
+                ${created.id}::uuid
+              )
+            `);
+          }
+
+          // Save tags
+          if (dto.tags?.length) {
+            await tx.taskTag.createMany({
+              data: dto.tags.map((tag) => ({ taskId: created.id, tag })),
+            });
+          }
+
+          // Recompute field state using resolved entity (not DTO — defaults applied above)
+          await this.fieldStateService.recompute(tx, created);
+
+          await tx.activityLog.create({
+            data: {
+              workspaceId: project.workspaceId,
+              taskId: created.id,
+              actorType: actor.type,
+              actorId: actor.id,
+              action: 'task:created',
+              payload: { title: created.title, status: created.status } as Prisma.InputJsonValue,
+            },
+          });
+
+          return { task: created, isReplay: false };
+        },
+        { timeout: 10_000, isolationLevel: 'ReadCommitted' },
+      );
+    };
+
+    let result: { task: Awaited<ReturnType<typeof this.prisma.task.create>>; isReplay: boolean };
+    try {
+      result = await runCreateTransaction();
+    } catch (err: unknown) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : '';
+      const metaCode =
+        typeof err === 'object' &&
+        err !== null &&
+        'meta' in err &&
+        typeof (err as { meta?: { code?: unknown } }).meta === 'object' &&
+        (err as { meta?: { code?: unknown } }).meta !== null
+          ? String((err as { meta?: { code?: unknown } }).meta?.code ?? '')
+          : '';
+      const msg = err instanceof Error ? err.message : '';
+      const isUniqueViolation =
+        code === 'P2002' ||
+        code === '23505' ||
+        metaCode === '23505' ||
+        msg.includes('task_create_idempotency_workspace_actor_key_idx');
+      if (idempotencyKey && isUniqueViolation) {
+        const replayed = await lookupReplay(this.prisma);
+        if (replayed) {
+          return { task: replayed, isReplay: true };
         }
+      }
+      throw err;
+    }
 
-        // Recompute field state using resolved entity (not DTO — defaults applied above)
-        await this.fieldStateService.recompute(tx, created);
+    if (result.isReplay) {
+      return result;
+    }
 
-        await tx.activityLog.create({
-          data: {
-            workspaceId: project.workspaceId,
-            taskId: created.id,
-            actorType: actor.type,
-            actorId: actor.id,
-            action: 'task:created',
-            payload: { title: created.title, status: created.status } as Prisma.InputJsonValue,
-          },
-        });
-
-        return created;
-      },
-      { timeout: 10_000, isolationLevel: 'ReadCommitted' },
-    );
-
-    this.kanbanService.notify(project.id, 'task:created', task);
+    this.kanbanService.notify(project.id, 'task:created', result.task);
 
     // MUN-0040: additive — a task created directly in `in_progress` starts an
     // execution attempt too. Best-effort, never blocks the response.
-    if (task.status === 'in_progress') {
+    if (result.task.status === 'in_progress') {
       await this.executionRecorder.onStatusTransition(
-        task.id,
+        result.task.id,
         'in_progress',
         randomUUID(),
       );
     }
 
-    return task;
+    return result;
   }
 
   async findOne(taskId: string, humanUserId?: string) {
