@@ -652,13 +652,13 @@ jobs:
     with:
       compose_paths: docker-compose.prod.yml
       datarim_ref: '2ef3dc606919c1b82c5fb440b49519f7f2a1e293'
-      # A2-315: on the deploying push this gate takes the `deploy-gate` lane too (default is ci-general).
-      runner_labels: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') && '["deploy-gate"]' || '["ubuntu-latest"]' }}
+      # Runs on GitHub-hosted ubuntu-latest (pure static compose lint; reusable workflow does not bind deploy-gate).
+      runner_labels: '["ubuntu-latest"]'
 
   preflight-caller-contract:
-    # datarim preflight-caller-contract@2ef3dc60 (v4.12.9): self-hosted pool requires the
-    # exact BATCH-004∩fork-deny `if` string (capabilities allowlist). Do not fold/split it.
-    if: (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && (github.event_name != 'pull_request' || startsWith(github.head_ref, 'integration/') || contains(github.event.pull_request.labels.*.name, 'ci:run'))
+    # datarim preflight-caller-contract@2ef3dc60 (v4.12.9): ubuntu-latest requires
+    # the exact BATCH-004 `if` string (without the self-hosted fork-deny wrapper).
+    if: github.event_name != 'pull_request' || startsWith(github.head_ref, 'integration/') || contains(github.event.pull_request.labels.*.name, 'ci:run')
     permissions:
       contents: read
     runs-on: ubuntu-latest

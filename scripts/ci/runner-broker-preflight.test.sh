@@ -16,9 +16,15 @@ absent="${fixture_dir}/no-such-broker"
 # because a file this account owns trips the writability guard first — that is
 # the correct order, and the ownership guard is left covered only by the real
 # install. Noted rather than papered over.
-root_owned_broker=/usr/bin/true
-[[ "$(stat -c '%U %a' -- "${root_owned_broker}")" == 'root 755' ]] ||
-  { printf 'SKIP-UNSAFE: %s is not root-owned 0755 on this host\n' "${root_owned_broker}" >&2; exit 1; }
+root_owned_broker=""
+for cand in /usr/bin/true /usr/bin/env /usr/bin/bash /usr/bin/cat; do
+  if [[ -e "${cand}" && ! -L "${cand}" && "$(stat -c '%U %a' -- "${cand}")" == 'root 755' ]]; then
+    root_owned_broker="${cand}"
+    break
+  fi
+done
+[[ -n "${root_owned_broker}" ]] ||
+  { printf 'SKIP-UNSAFE: no non-symlink root-owned 0755 fixture binary found on this host\n' >&2; exit 1; }
 
 self_owned_broker="${fixture_dir}/self-owned-broker"
 printf '%s\n' '#!/usr/bin/env bash' 'exit 0' >"${self_owned_broker}"
