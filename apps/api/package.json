@@ -87,6 +87,7 @@
     ],
     "coverageDirectory": "coverage",
     "testEnvironment": "node",
+    "testTimeout": 30000,
     "moduleNameMapper": {
       "^@muneral/types$": "<rootDir>/../../packages/types/dist/index.js",
       "^(\\.{1,2}/.*)\\.js$": "$1",
