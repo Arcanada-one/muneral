@@ -1,7 +1,7 @@
 @import "tailwindcss";
 
-/* The theme is the `dark` class on <html>, not the OS media query. */
-@custom-variant dark (&:where(.dark, .dark *));
+/* The theme is the `dark` class or `data-theme="dark"` on <html>, not the OS media query. */
+@custom-variant dark (&:where(.dark, .dark *, [data-theme="dark"], [data-theme="dark"] *));
 
 /* Map the CSS variables below to Tailwind colour and radius utilities. */
 @theme inline {
@@ -30,51 +30,124 @@
 }
 
 @layer base {
-  :root {
+  :root,
+  [data-surface="console"][data-theme="light"] {
     color-scheme: light;
-    --background: 0 0% 100%;
-    --foreground: 222.2 84% 4.9%;
+    --arcanada-font-ui: 'IBM Plex Sans', system-ui, -apple-system, 'Segoe UI', Roboto, 'Noto Sans', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+    --arcanada-font-code: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+    --arcanada-surface-canvas: #f7f9fc;
+    --arcanada-surface-default: #ffffff;
+    --arcanada-surface-raised: #ffffff;
+    --arcanada-surface-shell: #ffffff;
+    --arcanada-surface-field: #ffffff;
+    --arcanada-surface-terminal: #0c1625;
+    --arcanada-state-selected: #f0fbfc;
+
+    --arcanada-text-primary: #111827;
+    --arcanada-text-muted: #475569;
+    --arcanada-border-subtle: #cbd5e1;
+    --arcanada-border-strong: #64748b;
+
+    --arcanada-action-primary: #126577;
+    --arcanada-action-primary-hover: #155461;
+    --arcanada-action-primary-fg: #ffffff;
+    --arcanada-action-secondary: #5c3db6;
+    --arcanada-action-secondary-fg: #ffffff;
+    --arcanada-focus-ring: #0e7d91;
+
+    --arcanada-status-success-fg: #0f6b49;
+    --arcanada-status-success-bg: #e9f8f1;
+    --arcanada-status-warning-fg: #8a5200;
+    --arcanada-status-warning-bg: #fff5e2;
+    --arcanada-status-error-fg: #b3202b;
+    --arcanada-status-error-bg: #fff0f1;
+    --arcanada-status-info-fg: #1f55b0;
+    --arcanada-status-info-bg: #eef4ff;
+    --arcanada-status-inactive-fg: #556070;
+    --arcanada-status-inactive-bg: #f0f3f7;
+
+    --arcanada-target-min: 44px;
+    --arcanada-z-drawer: 1200;
+    --arcanada-z-modal: 1300;
+
+    /* Tailwind / shadcn semantic bridge mapped to Console Light (WCAG 1.4.11 >= 4.5:1 borders) */
+    --background: 216 45% 98%;
+    --foreground: 221 39% 11%;
     --card: 0 0% 100%;
-    --card-foreground: 222.2 84% 4.9%;
+    --card-foreground: 221 39% 11%;
     --popover: 0 0% 100%;
-    --popover-foreground: 222.2 84% 4.9%;
-    --primary: 221.2 83.2% 53.3%;
-    --primary-foreground: 210 40% 98%;
-    --secondary: 210 40% 96.1%;
-    --secondary-foreground: 222.2 47.4% 11.2%;
-    --muted: 210 40% 96.1%;
-    --muted-foreground: 215.4 16.3% 46.9%;
-    --accent: 210 40% 96.1%;
-    --accent-foreground: 222.2 47.4% 11.2%;
-    --destructive: 0 84.2% 60.2%;
-    --destructive-foreground: 210 40% 98%;
-    --border: 214.3 31.8% 91.4%;
-    --input: 214.3 31.8% 91.4%;
-    --ring: 221.2 83.2% 53.3%;
+    --popover-foreground: 221 39% 11%;
+    --primary: 191 74% 27%;
+    --primary-foreground: 0 0% 100%;
+    --secondary: 214 29% 95%;
+    --secondary-foreground: 221 39% 11%;
+    --muted: 214 29% 95%;
+    --muted-foreground: 215 19% 35%;
+    --accent: 185 67% 96%;
+    --accent-foreground: 221 39% 11%;
+    --destructive: 355 70% 41%;
+    --destructive-foreground: 0 0% 100%;
+    --border: 215 16% 47%;
+    --input: 215 16% 47%;
+    --ring: 189 82% 31%;
     --radius: 0.5rem;
   }
 
-  .dark {
+  .dark,
+  [data-surface="console"][data-theme="dark"] {
     color-scheme: dark;
-    --background: 222.2 84% 4.9%;
-    --foreground: 210 40% 98%;
-    --card: 222.2 84% 4.9%;
-    --card-foreground: 210 40% 98%;
-    --popover: 222.2 84% 4.9%;
-    --popover-foreground: 210 40% 98%;
-    --primary: 217.2 91.2% 59.8%;
-    --primary-foreground: 222.2 47.4% 11.2%;
-    --secondary: 217.2 32.6% 17.5%;
-    --secondary-foreground: 210 40% 98%;
-    --muted: 217.2 32.6% 17.5%;
-    --muted-foreground: 215 20.2% 65.1%;
-    --accent: 217.2 32.6% 17.5%;
-    --accent-foreground: 210 40% 98%;
-    --destructive: 0 62.8% 30.6%;
-    --destructive-foreground: 210 40% 98%;
-    --border: 217.2 32.6% 17.5%;
-    --input: 217.2 32.6% 17.5%;
-    --ring: 224.3 76.3% 48%;
+    --arcanada-surface-canvas: #08111f;
+    --arcanada-surface-default: #111827;
+    --arcanada-surface-raised: #1e293b;
+    --arcanada-surface-shell: #0c1625;
+    --arcanada-surface-field: #0c1625;
+    --arcanada-surface-terminal: #0c1625;
+    --arcanada-state-selected: #082f3a;
+
+    --arcanada-text-primary: #f7f9fc;
+    --arcanada-text-muted: #94a3b8;
+    --arcanada-border-subtle: #475569;
+    --arcanada-border-strong: #94a3b8;
+
+    --arcanada-action-primary: #7ed8e3;
+    --arcanada-action-primary-hover: #3cbed0;
+    --arcanada-action-primary-fg: #08111f;
+    --arcanada-action-secondary: #c5b6ff;
+    --arcanada-action-secondary-fg: #08111f;
+    --arcanada-focus-ring: #7ed8e3;
+
+    --arcanada-status-success-fg: #5bd3a0;
+    --arcanada-status-success-bg: #0f2a20;
+    --arcanada-status-warning-fg: #f0b354;
+    --arcanada-status-warning-bg: #2a1f0c;
+    --arcanada-status-error-fg: #f58c93;
+    --arcanada-status-error-bg: #2a1216;
+    --arcanada-status-info-fg: #7db0f5;
+    --arcanada-status-info-bg: #0f1d33;
+    --arcanada-status-inactive-fg: #9aa7b8;
+    --arcanada-status-inactive-bg: #1b2536;
+
+    /* Tailwind / shadcn semantic bridge mapped to Console Dark (WCAG 1.4.11 >= 5.7:1 borders) */
+    --background: 217 59% 8%;
+    --foreground: 216 45% 98%;
+    --card: 221 39% 11%;
+    --card-foreground: 216 45% 98%;
+    --popover: 217 33% 17%;
+    --popover-foreground: 216 45% 98%;
+    --primary: 187 64% 69%;
+    --primary-foreground: 217 59% 8%;
+    --secondary: 217 33% 17%;
+    --secondary-foreground: 216 45% 98%;
+    --muted: 217 33% 17%;
+    --muted-foreground: 215 20% 65%;
+    --accent: 193 76% 13%;
+    --accent-foreground: 216 45% 98%;
+    --destructive: 356 84% 75%;
+    --destructive-foreground: 217 59% 8%;
+    --border: 215 20% 65%;
+    --input: 215 20% 65%;
+    --ring: 187 64% 69%;
   }
 }
 
@@ -85,5 +158,81 @@
   body {
     background-color: hsl(var(--background));
     color: hsl(var(--foreground));
+  }
+}
+
+/* Global accessible focus ring & tabular numerals */
+:where(a, button, input, select, textarea, summary, [tabindex]:not([tabindex="-1"])):focus-visible {
+  outline: 2px solid var(--arcanada-focus-ring);
+  outline-offset: 2px;
+}
+
+.mn-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.mn-scroll-region:focus-visible {
+  outline: 2px solid var(--arcanada-focus-ring);
+  outline-offset: 2px;
+}
+
+/* Drop-in Windows High Contrast / Forced Colors (FORCED=1 gate) */
+@media (forced-colors: active) {
+  :where(a, button, input, select, textarea, [role="tab"], [role="treeitem"], [tabindex="0"]):focus-visible {
+    outline: 2px solid Highlight !important;
+    outline-offset: 2px;
+  }
+
+  .mn-card,
+  .mn-panel,
+  .mn-badge,
+  .mn-btn,
+  .mn-input,
+  .mn-drawer,
+  .mn-dialog {
+    border: 1px solid CanvasText !important;
+    forced-color-adjust: auto;
+  }
+
+  .mn-btn-primary,
+  [aria-current="page"],
+  [role="tab"][aria-selected="true"],
+  [role="treeitem"][aria-selected="true"] {
+    border: 2px solid Highlight !important;
+    font-weight: 600;
+  }
+
+  .mn-nav-link[aria-current="page"] {
+    border-inline-start: 4px solid Highlight !important;
+  }
+
+  .mn-kanban-col[data-dnd-state="valid"] {
+    border: 3px solid Highlight !important;
+  }
+
+  .mn-kanban-col[data-dnd-state="invalid"] {
+    border: 2px dotted CanvasText !important;
+  }
+
+  .mn-kanban-card[data-dragging="true"] {
+    border: 2px dashed Highlight !important;
+    opacity: 1 !important;
+  }
+
+  .mn-status-bar-segment {
+    border: 1px solid CanvasText !important;
+  }
+
+  .mn-dag-edge {
+    stroke: CanvasText !important;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }

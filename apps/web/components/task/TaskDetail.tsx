@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useId, useRef, useState } from 'react';
-import { Bot, User, AlertCircle, Calendar, Copy } from 'lucide-react';
+import { Bot, User, AlertCircle, Calendar, Copy, Lock } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { TaskChecklist } from './TaskChecklist';
@@ -25,17 +25,17 @@ interface TaskDetailProps {
 // an untyped object literal and adding `archived` broke `statusConfig[task.status]`.
 const statusConfig: Record<
   TaskStatus,
-  { variant: 'secondary' | 'info' | 'warning' | 'destructive' | 'success' | 'outline' }
+  { variant: 'secondary' | 'info' | 'warning' | 'destructive' | 'success' | 'outline' | 'inactive' }
 > = {
-  todo: { variant: 'secondary' },
+  todo: { variant: 'inactive' },
   in_progress: { variant: 'info' },
   review: { variant: 'warning' },
-  blocked: { variant: 'destructive' },
+  blocked: { variant: 'inactive' },
   done: { variant: 'success' },
-  cancelled: { variant: 'outline' },
+  cancelled: { variant: 'inactive' },
   // archived is terminal and distinct from done (status map rev 3): it is rendered,
   // never dropped, and never styled as a success.
-  archived: { variant: 'outline' },
+  archived: { variant: 'inactive' },
 };
 
 const priorityConfig = {
@@ -345,7 +345,10 @@ function TaskStatusAction({ task, onReloadCurrentTask }: TaskDetailProps) {
 
   return (
     <>
-      <Badge variant={currentStatusConfig.variant}>{t(TASK_STATUS_LABELS[currentStatus])}</Badge>
+      <Badge variant={currentStatusConfig.variant} className="gap-1">
+        {currentStatus === 'blocked' && <Lock className="h-3 w-3" aria-hidden="true" />}
+        {t(TASK_STATUS_LABELS[currentStatus])}
+      </Badge>
       {allowedTargets.length > 0 ? (
         <div className="flex items-center gap-2">
           <label htmlFor={`task-status-${task.id}`} className="text-sm text-muted-foreground">

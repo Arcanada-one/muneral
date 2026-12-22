@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useId, useRef, useState } from 'react';
-import { ArrowRight, Copy, Link2 } from 'lucide-react';
+import { ArrowRight, Copy, Link2, Lock } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { useDependencyGraph } from '@/lib/api/tasks';
@@ -15,7 +15,7 @@ interface TaskDependenciesProps {
 
 const typeLabels: Record<string, { incoming: MessageKey; outgoing: MessageKey; className: string }> = {
   depends_on: { incoming: 'Required by', outgoing: 'Depends on', className: 'text-blue-600 dark:text-blue-400' },
-  blocks: { incoming: 'Blocked by', outgoing: 'Blocks', className: 'text-red-600 dark:text-red-400' },
+  blocks: { incoming: 'Blocked by', outgoing: 'Blocks', className: 'text-[var(--arcanada-status-inactive-fg)]' },
   related_to: { incoming: 'Related to', outgoing: 'Related to', className: 'text-gray-600 dark:text-gray-300' },
   duplicates: { incoming: 'Duplicates', outgoing: 'Duplicates', className: 'text-amber-600 dark:text-amber-400' },
 };
@@ -526,7 +526,8 @@ function DependencyRowItem({
 
   return (
     <li className="flex flex-wrap items-center gap-2 text-sm">
-      <span className={(config?.className ?? 'text-gray-600 dark:text-gray-300') + ' text-xs font-medium min-w-[80px]'}>
+      <span className={(config?.className ?? 'text-gray-600 dark:text-gray-300') + ' inline-flex items-center gap-1 text-xs font-medium min-w-[80px]'}>
+        {dep.type === 'blocks' && <Lock className="h-3 w-3" aria-hidden="true" />}
         {label}
       </span>
       <ArrowRight className="h-3 w-3 text-muted-foreground" />

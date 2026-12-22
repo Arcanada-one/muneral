@@ -123,10 +123,11 @@ describe('visible task link copying', () => {
       `http://localhost:3000/workspaces/workspace/projects/project/tasks/${taskIds.duplicateTodo}`,
       `http://localhost:3000/workspaces/workspace/projects/project/tasks/${taskIds.inProgress}`,
       `http://localhost:3000/workspaces/workspace/projects/project/tasks/${taskIds.review}`,
+      `http://localhost:3000/workspaces/workspace/projects/project/tasks/${taskIds.hiddenBlocked}`,
       `http://localhost:3000/workspaces/workspace/projects/project/tasks/${taskIds.done}`,
     ].join('\n'));
     expect(await screen.findByText('Task links copied.')).toHaveAttribute('role', 'status');
-    expect(screen.queryByRole('link', { name: 'Blocked task is not on this board' })).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Blocked task is not on this board' })).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: 'Archived task is not on this board' })).not.toBeInTheDocument();
     expect(api.get).toHaveBeenCalledTimes(1);
   });

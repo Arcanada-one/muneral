@@ -1,7 +1,7 @@
 'use client';
 
 import { useId, useLayoutEffect, useRef, useState } from 'react';
-import { Copy } from 'lucide-react';
+import { Copy, Lock } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { useTaskReadiness } from '@/lib/api/tasks';
@@ -444,9 +444,12 @@ function TaskReadinessPanel({
     <section aria-labelledby={`task-readiness-${taskId}`} className="rounded-lg border p-4" aria-live="polite">
       <div className="mb-2 flex flex-wrap items-center gap-2">
         <h4 id={`task-readiness-${taskId}`} className="text-sm font-medium">{t('Dependency readiness')}</h4>
-        {data && !isError && <Badge variant={data.ready ? 'success' : 'destructive'}>
-          {data.ready ? t('Ready (dependencies)') : t('Blocked')}
-        </Badge>}
+        {data && !isError && (
+          <Badge variant={data.ready ? 'success' : 'inactive'} className="gap-1">
+            {!data.ready && <Lock className="h-3 w-3" aria-hidden="true" />}
+            {data.ready ? t('Ready (dependencies)') : t('Blocked')}
+          </Badge>
+        )}
       </div>
       {content}
       {taskId && isError && (

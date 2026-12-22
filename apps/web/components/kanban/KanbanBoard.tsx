@@ -5,10 +5,12 @@ import {
   DndContext,
   DragEndEvent,
   DragOverlay,
+  KeyboardSensor,
   PointerSensor,
   useSensor,
   useSensors,
 } from '@dnd-kit/core';
+import { sortableKeyboardCoordinates } from '@dnd-kit/sortable';
 // arrayMove used when reordering within same column (future enhancement)
 import { useSession } from 'next-auth/react';
 import { KanbanColumn } from './KanbanColumn';
@@ -18,7 +20,7 @@ import { createKanbanWsClient, type KanbanWsClient } from '@/lib/ws/kanban';
 import { Button } from '@/components/ui/button';
 import { taskDetailHref } from '@/lib/task-detail-href';
 import { Copy } from 'lucide-react';
-import type { TaskStatus } from '@muneral/types';
+import { isValidTransition, type TaskStatus } from '@muneral/types';
 import { useI18n } from '@/lib/i18n/useI18n';
 
 interface KanbanBoardProps {
@@ -31,6 +33,7 @@ const KANBAN_STATUSES: TaskStatus[] = [
   'todo',
   'in_progress',
   'review',
+  'blocked',
   'done',
   'cancelled',
 ];
@@ -156,6 +159,9 @@ export function KanbanBoard({ projectId, wsSlug, projSlug }: KanbanBoardProps) {
     useSensor(PointerSensor, {
       activationConstraint: { distance: 8 },
     }),
+    useSensor(KeyboardSensor, {
+      coordinateGetter: sortableKeyboardCoordinates,
+    }),
   );
 
   // WebSocket setup with polling fallback
@@ -218,7 +224,7 @@ export function KanbanBoard({ projectId, wsSlug, projSlug }: KanbanBoardProps) {
       // Dropped on a column (status id)
       if (KANBAN_STATUSES.includes(overId as TaskStatus)) {
         const newStatus = overId as TaskStatus;
-        if (task.status !== newStatus) {
+        if (task.status !== newStatus && isValidTransition(task.status, newStatus)) {
           changeStatus(taskId, newStatus);
         }
         return;
@@ -226,7 +232,11 @@ export function KanbanBoard({ projectId, wsSlug, projSlug }: KanbanBoardProps) {
 
       // Dropped on another card — move within or across columns
       const overTask = tasks.find((t) => t.id === overId);
-      if (overTask && overTask.status !== task.status) {
+      if (
+        overTask &&
+        overTask.status !== task.status &&
+        isValidTransition(task.status, overTask.status)
+      ) {
         changeStatus(taskId, overTask.status);
       }
     },
@@ -284,8 +294,14 @@ export function KanbanBoard({ projectId, wsSlug, projSlug }: KanbanBoardProps) {
         sensors={sensors}
         onDragStart={handleDragStart}
         onDragEnd={handleDragEnd}
+        onDragCancel={() => setActiveTask(null)}
       >
-        <div className="flex gap-4 overflow-x-auto pb-4">
+        <div
+          role="region"
+          aria-label={t('Kanban board columns')}
+          tabIndex={0}
+          className="mn-scroll-region flex gap-4 overflow-x-auto pb-4"
+        >
           {KANBAN_STATUSES.map((status) => (
             <KanbanColumn
               key={status}
@@ -293,13 +309,15 @@ export function KanbanBoard({ projectId, wsSlug, projSlug }: KanbanBoardProps) {
               tasks={getTasksByStatus(status)}
               wsSlug={wsSlug}
               projSlug={projSlug}
+              activeDragStatus={activeTask?.status ?? null}
+              onMoveStatus={changeStatus}
             />
           ))}
         </div>
 
         <DragOverlay>
           {activeTask ? (
-            <div className="rotate-2 opacity-90">
+            <div className="rotate-2">
               <KanbanCard task={activeTask} wsSlug={wsSlug} projSlug={projSlug} />
             </div>
           ) : null}
