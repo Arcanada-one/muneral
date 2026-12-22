@@ -5,6 +5,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createElement, type PropsWithChildren } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TaskChecklist } from './TaskChecklist';
+import { PreferencesProvider } from '@/components/preferences/PreferencesProvider';
+import type { Locale } from '@/lib/preferences/preferences';
 
 const api = vi.hoisted(() => ({ get: vi.fn(), patch: vi.fn() }));
 vi.mock('@/lib/api/client', () => ({ default: api }));
@@ -53,5 +55,27 @@ describe('TaskChecklist disclosure state', () => {
     await user.keyboard(' ');
     expect(disclosure).toHaveAttribute('aria-expanded', 'true');
     expect(await screen.findByRole('checkbox', { name: item.text })).toBeInTheDocument();
+  });
+
+  it.each<[Locale, string]>([
+    ['en', 'en-US'],
+    ['ru', 'ru-RU'],
+    ['zh', 'zh-Hans'],
+  ])('formats checklist counts and completion percent with Intl.NumberFormat (%s -> %s)', async (locale, expectedDateLocale) => {
+    api.get.mockResolvedValueOnce({
+      data: [
+        { ...item, id: '10000000-0000-4000-8000-000000000010', checked: true, position: 0 },
+        { ...item, id: '10000000-0000-4000-8000-000000000011', text: 'Verify localized progress', checked: false, position: 1 },
+      ],
+    });
+    render(
+      <PreferencesProvider initialLocale={locale} initialTheme="light">
+        <TaskChecklist taskId={taskId} />
+      </PreferencesProvider>,
+      { wrapper },
+    );
+    await screen.findByRole('checkbox', { name: item.text });
+    const expected = `${new Intl.NumberFormat(expectedDateLocale).format(1)}/${new Intl.NumberFormat(expectedDateLocale).format(2)} (${new Intl.NumberFormat(expectedDateLocale, { style: 'percent' }).format(0.5)})`;
+    expect(screen.getByRole('button', { expanded: true }).textContent).toContain(expected);
   });
 });

@@ -86,19 +86,27 @@ export function Sidebar() {
       )}
 
       {/* Nav */}
-      <nav className="flex-1 space-y-1 p-2">
+      <nav aria-label={t('Workspace navigation')} className="flex-1 space-y-1 p-2">
         {navItems.map((item) => {
           const Icon = item.icon;
-          const active = pathname === item.href || pathname.startsWith(item.href + '/');
+          const normalizedPathname =
+            pathname && pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname;
+          const isProjectsRoot = wsSlug ? item.href === `/workspaces/${wsSlug}` : false;
+          const active = isProjectsRoot
+            ? normalizedPathname === item.href ||
+              normalizedPathname.startsWith(`${item.href}/projects/`)
+            : normalizedPathname === item.href || normalizedPathname.startsWith(`${item.href}/`);
           return (
             <Link
               key={item.href}
               href={item.href}
+              aria-current={active ? 'page' : undefined}
+              aria-label={sidebarCollapsed ? t(item.label) : undefined}
               className={cn(
-                'flex items-center gap-3 rounded-md px-2 py-2 text-sm transition-colors',
+                'flex items-center gap-3 rounded-md border-l-[3px] px-2 py-2 text-sm transition-colors',
                 active
-                  ? 'bg-primary text-primary-foreground'
-                  : 'text-muted-foreground hover:bg-accent hover:text-foreground',
+                  ? 'border-l-current bg-primary text-primary-foreground font-medium'
+                  : 'border-l-transparent text-muted-foreground hover:bg-accent hover:text-foreground',
                 sidebarCollapsed && 'justify-center',
               )}
               title={sidebarCollapsed ? t(item.label) : undefined}

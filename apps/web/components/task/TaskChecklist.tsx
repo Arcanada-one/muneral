@@ -251,7 +251,7 @@ function CopyVisibleChecklistLabels({ visibleItems }: { visibleItems: ChecklistI
 }
 
 export function TaskChecklist({ taskId }: TaskChecklistProps) {
-  const { t } = useI18n();
+  const { t, dateLocale } = useI18n();
   const [expanded, setExpanded] = useState(true);
   const [retryingTaskId, setRetryingTaskId] = useState<string | null>(null);
   const [filterState, setFilterState] = useState({
@@ -358,7 +358,12 @@ export function TaskChecklist({ taskId }: TaskChecklistProps) {
           {t('Checklist')}
         </span>
         <span className="text-xs text-muted-foreground">
-          {completed}/{total} ({percentage}%)
+          {new Intl.NumberFormat(dateLocale).format(completed)}/
+          {new Intl.NumberFormat(dateLocale).format(total)} (
+          {new Intl.NumberFormat(dateLocale, { style: 'percent' }).format(
+            total > 0 ? completed / total : 0,
+          )}
+          )
         </span>
       </button>
 

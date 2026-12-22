@@ -12,10 +12,10 @@ export const LOCALE_COOKIE = 'mn_locale';
 export const THEME_COOKIE = 'mn_theme';
 
 /** Value of the <html lang> attribute. */
-export const HTML_LANG: Record<Locale, string> = { en: 'en', ru: 'ru', zh: 'zh-CN' };
+export const HTML_LANG: Record<Locale, string> = { en: 'en', ru: 'ru', zh: 'zh-Hans' };
 
 /** Locale used for dates and times. */
-export const DATE_LOCALE: Record<Locale, string> = { en: 'en-US', ru: 'ru-RU', zh: 'zh-CN' };
+export const DATE_LOCALE: Record<Locale, string> = { en: 'en-US', ru: 'ru-RU', zh: 'zh-Hans' };
 
 export function parseLocale(value: string | undefined): Locale {
   return LOCALES.find((locale) => locale === value) ?? DEFAULT_LOCALE;

@@ -4,7 +4,7 @@ import { useRouter } from 'next/navigation';
 import { Moon, Sun } from 'lucide-react';
 import { usePreferences } from './PreferencesProvider';
 import { useI18n } from '@/lib/i18n/useI18n';
-import { LOCALES, type Locale } from '@/lib/preferences/preferences';
+import { HTML_LANG, LOCALES, type Locale } from '@/lib/preferences/preferences';
 import { cn } from '@/lib/utils';
 
 const LOCALE_NAMES: Record<Locale, { short: string; own: string }> = {
@@ -36,7 +36,7 @@ export function PreferenceToggles({
           <button
             key={code}
             type="button"
-            lang={code}
+            lang={HTML_LANG[code]}
             title={LOCALE_NAMES[code].own}
             aria-pressed={locale === code}
             onClick={() => {

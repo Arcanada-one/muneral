@@ -56,10 +56,12 @@ describe.each(cases)('error pages in %s %s', (locale, theme, title, retry, theme
     document.cookie = `mn_locale=${locale}`;
     document.cookie = `mn_theme=${theme}`;
     const html = renderToStaticMarkup(<GlobalError error={new Error('synthetic secret detail')} reset={() => {}} />);
-    expect(html).toContain(`<html lang="${locale === 'zh' ? 'zh-CN' : locale}"${theme === 'dark' ? ' class="dark"' : ''}>`);
+    expect(html).toContain(
+      `<html lang="${locale === 'zh' ? 'zh-Hans' : locale}" data-surface="console" data-theme="${theme}"${theme === 'dark' ? ' class="dark"' : ''}>`,
+    );
     expect(html).toContain(title);
     expect(html).toContain(`aria-label="${themeSwitch}"`);
-    for (const code of ['en', 'ru', 'zh']) expect(html).toContain(`lang="${code}" title=`);
+    for (const lang of ['en', 'ru', 'zh-Hans']) expect(html).toContain(`lang="${lang}" title=`);
     expect(html).not.toContain('synthetic secret detail');
   });
 });

@@ -38,6 +38,8 @@ export default function GlobalError({ reset }: { error: Error; reset: () => void
   return (
     <html
       lang={HTML_LANG[locale]}
+      data-surface="console"
+      data-theme={theme}
       className={theme === 'dark' ? 'dark' : undefined}
       suppressHydrationWarning
     >

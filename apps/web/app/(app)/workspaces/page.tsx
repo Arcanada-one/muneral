@@ -39,7 +39,7 @@ export default function WorkspacesPage() {
           <FolderOpen className="mx-auto h-10 w-10 text-muted-foreground" />
           <h3 className="mt-4 text-lg font-medium">{t('No workspaces yet')}</h3>
           <p className="mt-1 text-sm text-muted-foreground">
-            {t('Create your first workspace to start tracking tasks')}
+            {t('Create your first workspace to organize work items and agent intents')}
           </p>
           <Button className="mt-4">
             <Plus className="mr-2 h-4 w-4" />

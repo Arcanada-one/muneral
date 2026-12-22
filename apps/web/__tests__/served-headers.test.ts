@@ -8,6 +8,7 @@ import { existsSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { resolve } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import nextConfig, { buildContentSecurityPolicy, resolveOidcFormActionOrigin } from '../next.config';
 
 const WEB = resolve(__dirname, '..');
 const built = existsSync(resolve(WEB, '.next', 'BUILD_ID'));
@@ -67,9 +68,39 @@ describe.skipIf(!built && !required)('headers sent by the running server', () =>
     expect(response.headers.get('x-content-type-options')).toBe('nosniff');
   });
 
-  it('keeps the general referrer policy on pages', async () => {
+  it('keeps the general referrer policy and strict security headers on pages', async () => {
     const response = await fetch(`${origin}/login`);
     expect(response.status).toBe(200);
     expect(response.headers.get('referrer-policy')).toBe('strict-origin-when-cross-origin');
+    expect(response.headers.get('strict-transport-security')).toBe('max-age=31536000; includeSubDomains');
+    const csp = response.headers.get('content-security-policy') ?? '';
+    expect(csp).toContain("default-src 'self'");
+    expect(csp).toContain("frame-ancestors 'none'");
+    expect(csp).toContain("object-src 'none'");
+    expect(csp).toContain("form-action 'self' https://auth.arcanada.ai");
+  });
+});
+
+describe('next.config.ts security header policy (MUN-0006 D-08)', () => {
+  it('includes HSTS and CSP permitting Auth Arcana OIDC logout form redirect', async () => {
+    const rules = await nextConfig.headers?.();
+    const globalRule = rules?.find((rule) => rule.source === '/(.*)');
+    const byKey = new Map((globalRule?.headers ?? []).map((h) => [h.key.toLowerCase(), h.value]));
+    expect(byKey.get('strict-transport-security')).toBe('max-age=31536000; includeSubDomains');
+    const csp = byKey.get('content-security-policy') ?? '';
+    expect(csp).toContain("default-src 'self'");
+    expect(csp).toContain("frame-ancestors 'none'");
+    expect(csp).toContain("object-src 'none'");
+    expect(csp).toContain("form-action 'self' https://auth.arcanada.ai");
+  });
+
+  it('derives a valid OIDC origin or falls back safely to https://auth.arcanada.ai', () => {
+    expect(resolveOidcFormActionOrigin(undefined)).toBe('https://auth.arcanada.ai');
+    expect(resolveOidcFormActionOrigin('https://auth.example.test/oidc')).toBe('https://auth.example.test');
+    expect(resolveOidcFormActionOrigin('http://127.0.0.1:4100/oidc')).toBe('http://127.0.0.1:4100');
+    expect(resolveOidcFormActionOrigin('javascript:alert(1)')).toBe('https://auth.arcanada.ai');
+    expect(buildContentSecurityPolicy('https://auth.example.test/oidc')).toContain(
+      "form-action 'self' https://auth.example.test",
+    );
   });
 });

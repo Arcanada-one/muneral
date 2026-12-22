@@ -27,7 +27,7 @@ export default async function LoginPage({
         <div className="text-center">
           <h1 className="text-2xl font-bold tracking-tight">Muneral Arcana</h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            <T k="AI-powered task tracking" />
+            <T k="Work Item & Agent Intent Platform" />
           </p>
         </div>
         <LoginForm enabled={enabled} failed={failed} />

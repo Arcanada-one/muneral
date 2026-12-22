@@ -53,6 +53,10 @@ export function PreferencesProvider({
     setThemeState(next);
     persist(THEME_COOKIE, next);
     document.documentElement.classList.toggle('dark', next === 'dark');
+    document.documentElement.dataset.theme = next;
+    if (!document.documentElement.dataset.surface) {
+      document.documentElement.dataset.surface = 'console';
+    }
   }, []);
 
   const value = useMemo(

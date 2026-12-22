@@ -12,8 +12,8 @@ const inter = Inter({ subsets: ['latin'] });
 export async function generateMetadata(): Promise<Metadata> {
   const { locale } = await readPreferences();
   return {
-    title: translate(locale, 'Muneral Arcana — AI Task Tracker'),
-    description: translate(locale, 'Task tracking platform for AI agents and human teams'),
+    title: translate(locale, 'Muneral Arcana — Work Item & Agent Intent Platform'),
+    description: translate(locale, 'Work item and agent intent platform for autonomous agents and human teams'),
   };
 }
 
@@ -28,6 +28,8 @@ export default async function RootLayout({
   return (
     <html
       lang={HTML_LANG[locale]}
+      data-surface="console"
+      data-theme={theme}
       className={theme === 'dark' ? 'dark' : undefined}
       suppressHydrationWarning
     >
