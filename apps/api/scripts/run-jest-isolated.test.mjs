@@ -518,3 +518,18 @@ test('orderParallelFiles places e2e and postgres specs first while preserving re
     'test/gamma.spec.ts',
   ]);
 });
+
+test('orderParallelFiles schedules mutation-evidence.spec.ts in the heavy LPT wave ahead of fast unit specs', () => {
+  const ordered = orderParallelFiles([
+    'test/bind-host.spec.ts',
+    'test/mutation-evidence.spec.ts',
+    'test/build-info.spec.ts',
+    'test/task-content.e2e.spec.ts',
+  ]);
+  assert.deepEqual(ordered, [
+    'test/mutation-evidence.spec.ts',
+    'test/task-content.e2e.spec.ts',
+    'test/bind-host.spec.ts',
+    'test/build-info.spec.ts',
+  ]);
+});

@@ -168,7 +168,7 @@ export function partitionTestFiles(files, exclusivePatterns = DEFAULT_EXCLUSIVE_
   return { parallelSafeFiles, exclusiveSerialFiles };
 }
 
-const HEAVY_DB_SPEC_PATTERN = /\.(?:e2e|postgres)\.spec\.ts$/;
+const HEAVY_DB_SPEC_PATTERN = /(?:\.(?:e2e|postgres)|(?:^|\/)mutation-evidence)\.spec\.ts$/;
 
 /**
  * Longest-processing-time-first (LPT) stable ordering for parallel-safe specs.

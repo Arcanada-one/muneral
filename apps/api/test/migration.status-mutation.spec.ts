@@ -170,13 +170,31 @@ const MUTANTS: readonly Mutant[] = [
   },
 ];
 
+const TRANSPILE_ONLY_TRANSFORM = JSON.stringify({
+  '^.+\\.ts$': [
+    'ts-jest',
+    {
+      tsconfig: '<rootDir>/tsconfig.test.json',
+      useESM: true,
+      isolatedModules: true,
+      diagnostics: false,
+    },
+  ],
+});
+
 function runTargetSuite(): { status: number | null; output: string } {
+  // H-Muneral-Brain-20261222-1: all mutants are runtime semantic checks against
+  // migration.status.spec.ts & status-map-rev3.spec.ts (static-and-web-checks
+  // separately enforces full tsc --noEmit). Passing transpile-only ts-jest avoids
+  // 16 redundant full-program TypeScript typechecks in this exclusive-serial lane.
   const result = spawnSync(
     process.execPath,
     [
       path.join(API_ROOT, 'node_modules', 'jest', 'bin', 'jest.js'),
       '--runInBand',
       '--ci',
+      '--transform',
+      TRANSPILE_ONLY_TRANSFORM,
       ...TARGET_SUITES,
     ],
     { cwd: API_ROOT, encoding: 'utf8', env: { ...process.env, CI: 'true' } },
