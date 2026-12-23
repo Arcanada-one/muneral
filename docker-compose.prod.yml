@@ -25,10 +25,10 @@ services:
 
   # MUN-0084: the web app. nginx (site muneral-app on arcana-prd) proxies app.muneral.com to
   # 127.0.0.1:3501; before this service existed nothing listened there and the edge answered 502.
-  # Loopback bind ONLY (network-exposure-lint). It gets NO env_file: the API's .env holds database
-  # and signing secrets the browser-facing web must not carry. The two variables below are
-  # interpolated by name from the broker-installed root-owned .env, so only these two reach the
-  # container (empty when the file does not define them - not_measured, see docs/how-to/activate-muneral-web.md).
+  # Loopback bind ONLY (network-exposure-lint). It never gets the API's .env: that file holds database
+  # and signing secrets the browser-facing web must not carry. Its own settings come from a separate
+  # root-owned file, because muneral-api reads ALL of .env (env_file) and would otherwise receive the
+  # web's client signing key and cookie secret. Names and procedure: docs/how-to/activate-muneral-web.md.
   muneral-web:
     # PROFILE SWITCH (MUN-0084 PR-A): the broker runs `docker compose -p muneral -f docker-compose.prod.yml
     # build` / `up -d` with no service argument and no --profile, so a service under a profile is
@@ -44,8 +44,12 @@ services:
         NEXT_PUBLIC_API_URL: https://api.muneral.com
     ports:
       - "127.0.0.1:3501:3501"
+    env_file:
+      # Optional on purpose: a missing file leaves sign-in off instead of failing every compose command
+      # on this file, muneral-api's included.
+      - path: /etc/arcanada/deploy-env/muneral-web.env
+        required: false
     environment:
-      NEXTAUTH_SECRET: ${NEXTAUTH_SECRET:-}
       AUTH_TRUST_HOST: "true"
     restart: unless-stopped
     healthcheck:

@@ -6,7 +6,9 @@
 //   2. muneral-web sits under the `web` profile, so the broker's default build/up (no service
 //      argument, no --profile) neither builds nor starts it - merging changes nothing on production;
 //   3. muneral-api (the fleet task system) is untouched by the web bring-up;
-//   4. muneral-web has no env_file (the API .env holds database and signing secrets);
+//   4. muneral-web never receives the API .env (database and signing secrets): its only env_file is its
+//      own root-owned file, optional so that its absence cannot block muneral-api, and no web secret is
+//      named in the stack file or taken from the API .env;
 //   5. the web image build receives the public API origin and starts next on 3501 as non-root.
 // There is deliberately NO assertion about a CI probe step: PR-A does not change any workflow.
 
@@ -60,7 +62,21 @@ describe('muneral-web deploy descriptors (MUN-0084 PR-A)', () => {
   });
 
   it('does not hand the API env_file (database / signing secrets) to the web container', () => {
-    expect(webService).not.toMatch(/env_file/);
+    const block = webService.match(/^ {4}env_file:\n((?: {6}.*\n)+)/m);
+    expect(block).not.toBeNull();
+    const lines = block![1].trimEnd().split('\n').map((l) => l.trim());
+    expect(lines.filter((l) => !l.startsWith('#'))).toEqual([
+      '- path: /etc/arcanada/deploy-env/muneral-web.env',
+      'required: false',
+    ]);
+    expect(webService.match(/env_file/g)).toHaveLength(1);
+  });
+
+  it('takes nothing for the web from the API .env, so the API never holds the web secrets', () => {
+    expect(webService).not.toMatch(/\$\{/);
+    const block = webService.match(/^ {4}environment:\n((?: {6}\S.*\n)+)/m);
+    expect(block).not.toBeNull();
+    expect(block![1].trim()).toBe('AUTH_TRUST_HOST: "true"');
   });
 
   it('has a restart policy and an HTTP healthcheck on the served port', () => {

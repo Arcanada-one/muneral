@@ -3,6 +3,9 @@
 name: web-image
 
 on:
+  # Main-only delivery opens no pull request, so before the web is activated this check is started by
+  # hand on main: `gh workflow run web-image.yml --ref main`.
+  workflow_dispatch:
   pull_request:
     paths:
       - '.github/workflows/web-image.yml'
