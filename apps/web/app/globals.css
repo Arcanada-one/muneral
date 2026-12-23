@@ -162,7 +162,7 @@
 }
 
 /* Global accessible focus ring & tabular numerals */
-:where(a, button, input, select, textarea, summary, [tabindex]:not([tabindex="-1"])):focus-visible {
+:where(a, button, input, select, textarea, summary, [role="menuitem"], [tabindex]:not([tabindex="-1"])):focus-visible {
   outline: 2px solid var(--arcanada-focus-ring);
   outline-offset: 2px;
 }
@@ -176,9 +176,27 @@
   outline-offset: 2px;
 }
 
+
+.mn-progress {
+  appearance: none;
+  accent-color: var(--arcanada-action-primary);
+}
+.mn-progress::-webkit-progress-bar {
+  background-color: hsl(var(--muted));
+  border-radius: 9999px;
+}
+.mn-progress::-webkit-progress-value {
+  background-color: var(--arcanada-action-primary);
+  border-radius: 9999px;
+}
+.mn-progress::-moz-progress-bar {
+  background-color: var(--arcanada-action-primary);
+  border-radius: 9999px;
+}
+
 /* Drop-in Windows High Contrast / Forced Colors (FORCED=1 gate) */
 @media (forced-colors: active) {
-  :where(a, button, input, select, textarea, [role="tab"], [role="treeitem"], [tabindex="0"]):focus-visible {
+  :where(a, button, input, select, textarea, [role="tab"], [role="treeitem"], [role="menuitem"], [tabindex="0"]):focus-visible {
     outline: 2px solid Highlight !important;
     outline-offset: 2px;
   }
@@ -225,6 +243,23 @@
 
   .mn-dag-edge {
     stroke: CanvasText !important;
+  }
+
+  .mn-progress {
+    border: 1px solid CanvasText !important;
+    background-color: Canvas !important;
+  }
+
+  .mn-progress::-webkit-progress-bar {
+    background-color: Canvas !important;
+  }
+
+  .mn-progress::-webkit-progress-value {
+    background-color: Highlight !important;
+  }
+
+  .mn-progress::-moz-progress-bar {
+    background-color: Highlight !important;
   }
 }
 

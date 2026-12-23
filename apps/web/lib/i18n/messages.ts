@@ -83,6 +83,23 @@ export const messages = {
   'Move to {status}': ['Переместить в «{status}»', '移至“{status}”'],
   'Valid drop target': ['Допустимая колонка', '有效放置目标'],
   'Transition not allowed': ['Переход недоступен', '不允许此状态转换'],
+  'Checklist progress': ['Прогресс чек-листа', '清单进度'],
+  'Confirm review acceptance': ['Подтвердить приёмку проверки', '确认验收审核'],
+  'Epoch #{epoch}': ['Эпоха №{epoch}', '执行纪元 #{epoch}'],
+  'Confirm that someone other than the author has checked this work. The server does not check this.': [
+    'Подтвердите, что работу проверил кто-то кроме автора. Сервер это не проверяет.',
+    '请确认由作者以外的人员检查了此项工作。服务器不会校验这一点。',
+  ],
+  'This work item changed while the dialog was open. The list has been reloaded — review the updated item before approving.': [
+    'Этот элемент работы изменился, пока окно было открыто. Список обновлён — проверьте актуальную версию перед подтверждением.',
+    '对话框打开期间该工作项已变更。列表已重新加载，请先查看更新后的内容再批准。',
+  ],
+  'This work item changed while the dialog was open. Reload and review the updated item before approving.': [
+    'Этот элемент работы изменился, пока окно было открыто. Обновите страницу и проверьте актуальную версию перед подтверждением.',
+    '对话框打开期间该工作项已变更。请重新加载并查看更新后的内容后再批准。',
+  ],
+  'Cancel': ['Отмена', '取消'],
+  'Approve & mark Done': ['Подтвердить и завершить', '批准并标记为完成'],
   'Create Workspace': ['Создать пространство', '创建工作区'],
   'Sign in with Arcana': ['Войти через Arcana', '使用 Arcana 登录'],
   'Sign-in is not available yet.': ['Вход пока недоступен.', '登录功能暂不可用。'],

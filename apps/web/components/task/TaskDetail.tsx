@@ -9,7 +9,8 @@ import { TaskDependencies } from './TaskDependencies';
 import { TaskReadiness } from './TaskReadiness';
 import { AuditLog } from './AuditLog';
 import { TaskGitRefs } from './TaskGitRefs';
-import { useTask, useUpdateTaskStatus, type Task } from '@/lib/api/tasks';
+import { ReviewDoneConfirmDialog } from './ReviewDoneConfirmDialog';
+import { isExecutionEpochConflictError, useTask, useUpdateTaskStatus, type Task } from '@/lib/api/tasks';
 import { TASK_STATUSES, TASK_TRANSITIONS, type TaskStatus } from '@muneral/types';
 import { getTaskStatusLabel, TASK_STATUS_LABELS } from '@/lib/task-status-labels';
 import { cn } from '@/lib/utils';
@@ -291,7 +292,10 @@ function TaskStatusAction({ task, onReloadCurrentTask }: TaskDetailProps) {
   const { t } = useI18n();
   const [confirmedStatus, setConfirmedStatus] = useState<TaskStatus | null>(null);
   const [isPending, setIsPending] = useState(false);
-  const [hasError, setHasError] = useState(false);
+  const [errorKind, setErrorKind] = useState<'generic' | 'conflict' | null>(null);
+  const [confirmReviewDoneOpen, setConfirmReviewDoneOpen] = useState(false);
+  const [confirmReviewDoneEpoch, setConfirmReviewDoneEpoch] = useState<number | null>(null);
+  const statusSelectRef = useRef<HTMLSelectElement | null>(null);
   const pendingRef = useRef(false);
   const currentVisitRef = useRef(true);
   const statusMutation = useUpdateTaskStatus();
@@ -306,16 +310,16 @@ function TaskStatusAction({ task, onReloadCurrentTask }: TaskDetailProps) {
     };
   }, []);
 
-  const updateTaskStatus = (nextStatus: string) => {
+  const updateTaskStatus = (nextStatus: string, expectedExecutionEpoch?: number) => {
     if (!isTaskStatus(nextStatus) || !allowedTargets.includes(nextStatus) || pendingRef.current) {
       return;
     }
 
     pendingRef.current = true;
     setIsPending(true);
-    setHasError(false);
+    setErrorKind(null);
     statusMutation.mutate(
-      { taskId: task.id, status: nextStatus },
+      { taskId: task.id, status: nextStatus, expectedExecutionEpoch },
       {
         onSuccess: (updatedTask) => {
           if (!currentVisitRef.current) return;
@@ -327,17 +331,25 @@ function TaskStatusAction({ task, onReloadCurrentTask }: TaskDetailProps) {
             !responseStatusIsKnown ||
             updatedTask.status !== nextStatus
           ) {
-            setHasError(true);
+            setErrorKind('generic');
             return;
           }
           setConfirmedStatus(updatedTask.status);
         },
-        onError: () => {
-          if (currentVisitRef.current) setHasError(true);
+        onError: (error: unknown) => {
+          if (!currentVisitRef.current) return;
+          if (isExecutionEpochConflictError(error)) {
+            setErrorKind('conflict');
+            return;
+          }
+          setErrorKind('generic');
         },
         onSettled: () => {
           pendingRef.current = false;
-          if (currentVisitRef.current) setIsPending(false);
+          if (currentVisitRef.current) {
+            setIsPending(false);
+            setConfirmReviewDoneOpen(false);
+          }
         },
       },
     );
@@ -355,10 +367,19 @@ function TaskStatusAction({ task, onReloadCurrentTask }: TaskDetailProps) {
             {t('Change task status')}
           </label>
           <select
+            ref={statusSelectRef}
             id={`task-status-${task.id}`}
             value={currentStatus}
             disabled={isPending}
-            onChange={(event) => updateTaskStatus(event.currentTarget.value)}
+            onChange={(event) => {
+              const nextValue = event.currentTarget.value;
+              if (currentStatus === 'review' && nextValue === 'done') {
+                setConfirmReviewDoneEpoch(task.executionEpoch ?? null);
+                setConfirmReviewDoneOpen(true);
+                return;
+              }
+              updateTaskStatus(nextValue);
+            }}
             className="h-9 rounded-md border border-input bg-background px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
           >
             <option value={currentStatus}>{t('Current: {status}', { status: t(TASK_STATUS_LABELS[currentStatus]) })}</option>
@@ -377,18 +398,53 @@ function TaskStatusAction({ task, onReloadCurrentTask }: TaskDetailProps) {
       ) : (
         <p className="text-sm text-muted-foreground">{t('No status changes are available.')}</p>
       )}
-      {hasError && (
+      {errorKind !== null && (
         <div className="flex flex-wrap items-center gap-2">
           <p role="alert" className="text-sm text-destructive">
-            {t('Could not update status. Reload the task to confirm its current status before trying again.')}
+            {errorKind === 'conflict'
+              ? t(
+                  'This work item changed while the dialog was open. Reload and review the updated item before approving.',
+                )
+              : t(
+                  'Could not update status. Reload the task to confirm its current status before trying again.',
+                )}
           </p>
           {onReloadCurrentTask && (
-            <Button type="button" variant="ghost" onClick={onReloadCurrentTask}>
+            <Button
+              type="button"
+              variant="ghost"
+              className="min-h-[44px]"
+              onClick={onReloadCurrentTask}
+            >
               {t('Reload task')}
             </Button>
           )}
         </div>
       )}
+      <ReviewDoneConfirmDialog
+        open={confirmReviewDoneOpen}
+        taskId={task.id}
+        taskTitle={task.title}
+        executionEpoch={confirmReviewDoneEpoch}
+        pending={isPending}
+        getReturnFocusTarget={() => statusSelectRef.current}
+        onCancel={() => {
+          if (!pendingRef.current) {
+            setConfirmReviewDoneOpen(false);
+          }
+        }}
+        onConfirm={() => {
+          if (!pendingRef.current) {
+            const expectedEpoch =
+              typeof confirmReviewDoneEpoch === 'number' &&
+              Number.isInteger(confirmReviewDoneEpoch) &&
+              confirmReviewDoneEpoch >= 1
+                ? confirmReviewDoneEpoch
+                : undefined;
+            updateTaskStatus('done', expectedEpoch);
+          }
+        }}
+      />
     </>
   );
 }

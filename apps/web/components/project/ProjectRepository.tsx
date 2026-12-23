@@ -27,7 +27,7 @@ export function ProjectRepository({ repoUrl }: { repoUrl?: string | null }) {
         </a>
         <CopyRepositoryUrl key={repoUrl} repoUrl={repoUrl} />
       </div>
-      <p className="min-w-0 break-words text-xs text-muted-foreground" style={{ overflowWrap: 'anywhere' }}>
+      <p className="min-w-0 break-words [overflow-wrap:anywhere] text-xs text-muted-foreground">
         {destination.host}{destination.pathname}
       </p>
     </div>

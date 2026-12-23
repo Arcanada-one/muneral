@@ -272,7 +272,6 @@ export function TaskChecklist({ taskId }: TaskChecklistProps) {
 
   const completed = items.filter((i) => i.checked).length;
   const total = items.length;
-  const percentage = total > 0 ? Math.round((completed / total) * 100) : 0;
   const toggleFailedForTask = toggle.isError && toggle.variables?.taskId === taskId;
   const isRetrying = retryingTaskId === taskId;
 
@@ -367,13 +366,13 @@ export function TaskChecklist({ taskId }: TaskChecklistProps) {
         </span>
       </button>
 
-      {/* Progress bar */}
-      <div className="mt-2 h-1.5 w-full rounded-full bg-muted">
-        <div
-          className="h-full rounded-full bg-primary transition-all"
-          style={{ width: `${percentage}%` }}
-        />
-      </div>
+      {/* Semantic progress bar (no inline styles; ARIA progressbar + forced-colors safe) */}
+      <progress
+        value={completed}
+        max={Math.max(total, 1)}
+        aria-label={t('Checklist progress')}
+        className="mn-progress mt-2 block h-1.5 w-full overflow-hidden rounded-full bg-muted"
+      />
 
       <ChecklistItems
         key={taskId}

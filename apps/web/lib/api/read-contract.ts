@@ -15,6 +15,8 @@ const task = z.object({
   description: z.string().nullable().optional(), tags: z.array(z.string()).optional(),
   estimateHours: z.union([z.number().finite(), z.string().regex(/^-?\d+(?:\.\d+)?$/)]).nullable().optional(), dueDate: z.string().nullable().optional(),
   parentId: id.nullable().optional(),
+  revision: z.number().int().nonnegative().optional(),
+  executionEpoch: z.number().int().nonnegative().optional(),
 });
 const workspace = z.object({ id, slug: z.string().min(1), name: z.string(), createdAt: timestamp,
   description: z.string().nullable().optional(), memberCount: z.number().int().nonnegative().optional() });

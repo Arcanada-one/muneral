@@ -3,28 +3,56 @@ import type { NextConfig } from 'next';
 const DEFAULT_OIDC_ORIGIN = 'https://auth.arcanada.ai';
 const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
 
+function isAllowedOriginUrl(parsed: URL): boolean {
+  if (parsed.hostname.includes('*') || parsed.hostname.toLowerCase().includes('%2a')) {
+    return false;
+  }
+  return (
+    parsed.protocol === 'https:' ||
+    (parsed.protocol === 'http:' && LOOPBACK_HOSTS.has(parsed.hostname))
+  );
+}
+
 export function resolveOidcFormActionOrigin(issuerEnv = process.env.AUTH_ARCANA_ISSUER): string {
   if (!issuerEnv) return DEFAULT_OIDC_ORIGIN;
   try {
     const parsed = new URL(issuerEnv);
-    const allowed =
-      parsed.protocol === 'https:' ||
-      (parsed.protocol === 'http:' && LOOPBACK_HOSTS.has(parsed.hostname));
-    return allowed ? parsed.origin : DEFAULT_OIDC_ORIGIN;
+    return isAllowedOriginUrl(parsed) ? parsed.origin : DEFAULT_OIDC_ORIGIN;
   } catch {
     return DEFAULT_OIDC_ORIGIN;
   }
 }
 
-export function buildContentSecurityPolicy(issuerEnv = process.env.AUTH_ARCANA_ISSUER): string {
+const DEFAULT_API_ORIGIN = 'https://api.muneral.com';
+
+export function resolveApiConnectOrigins(apiUrlEnv = process.env.NEXT_PUBLIC_API_URL): string[] {
+  const candidate = apiUrlEnv || DEFAULT_API_ORIGIN;
+  try {
+    const parsed = new URL(candidate);
+    const httpOrigin = isAllowedOriginUrl(parsed) ? parsed.origin : DEFAULT_API_ORIGIN;
+    const wsOrigin = httpOrigin.startsWith('https://')
+      ? httpOrigin.replace(/^https:\/\//, 'wss://')
+      : httpOrigin.replace(/^http:\/\//, 'ws://');
+    return [httpOrigin, wsOrigin];
+  } catch {
+    return [DEFAULT_API_ORIGIN, DEFAULT_API_ORIGIN.replace(/^https:\/\//, 'wss://')];
+  }
+}
+
+export function buildContentSecurityPolicy(
+  issuerEnv = process.env.AUTH_ARCANA_ISSUER,
+  apiUrlEnv = process.env.NEXT_PUBLIC_API_URL,
+): string {
   const oidcOrigin = resolveOidcFormActionOrigin(issuerEnv);
+  const apiConnectOrigins = resolveApiConnectOrigins(apiUrlEnv);
+  const connectSources = Array.from(new Set(["'self'", ...apiConnectOrigins, oidcOrigin])).join(' ');
   return [
     "default-src 'self'",
     "script-src 'self' 'unsafe-inline'",
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: https:",
     "font-src 'self' data:",
-    "connect-src 'self' https: wss:",
+    `connect-src ${connectSources}`,
     "object-src 'none'",
     "frame-ancestors 'none'",
     "base-uri 'self'",

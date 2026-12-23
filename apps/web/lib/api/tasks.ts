@@ -21,6 +21,8 @@ export interface Task {
   dueDate?: string | null;
   tags?: string[];
   actorType: ActorType | null;
+  revision?: number;
+  executionEpoch?: number;
   createdAt: string;
   updatedAt: string;
 }
@@ -246,16 +248,49 @@ export function useActivity(taskId: string, page = 1) {
   });
 }
 
+export function isExecutionEpochConflictError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const candidate = error as {
+    code?: unknown;
+    response?: { data?: { code?: unknown } };
+  };
+  return (
+    candidate.response?.data?.code === 'EXECUTION_EPOCH_CONFLICT' ||
+    candidate.code === 'EXECUTION_EPOCH_CONFLICT'
+  );
+}
+
 export function useUpdateTaskStatus() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: ({ taskId, status }: { taskId: string; status: TaskStatus }) =>
-      apiClient
-        .patch<Task>(`/tasks/${taskId}/status`, { status })
-        .then((r) => r.data),
+    mutationFn: ({
+      taskId,
+      status,
+      expectedExecutionEpoch,
+    }: {
+      taskId: string;
+      status: TaskStatus;
+      expectedExecutionEpoch?: number;
+    }) => {
+      const payload: { status: TaskStatus; expectedExecutionEpoch?: number } = { status };
+      if (
+        typeof expectedExecutionEpoch === 'number' &&
+        Number.isInteger(expectedExecutionEpoch) &&
+        expectedExecutionEpoch >= 1
+      ) {
+        payload.expectedExecutionEpoch = expectedExecutionEpoch;
+      }
+      return apiClient.patch<Task>(`/tasks/${taskId}/status`, payload).then((r) => r.data);
+    },
     onSuccess: (_, { taskId }) => {
       queryClient.invalidateQueries({ queryKey: ['tasks', taskId] });
       queryClient.invalidateQueries({ queryKey: ['tasks', 'project'] });
+    },
+    onError: (error, { taskId }) => {
+      if (isExecutionEpochConflictError(error)) {
+        queryClient.invalidateQueries({ queryKey: ['tasks', taskId] });
+        queryClient.invalidateQueries({ queryKey: ['tasks', 'project'] });
+      }
     },
   });
 }

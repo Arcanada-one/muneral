@@ -8,11 +8,18 @@ import { existsSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { resolve } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import nextConfig, { buildContentSecurityPolicy, resolveOidcFormActionOrigin } from '../next.config';
+import nextConfig, { buildContentSecurityPolicy, resolveApiConnectOrigins, resolveOidcFormActionOrigin } from '../next.config';
 
 const WEB = resolve(__dirname, '..');
 const built = existsSync(resolve(WEB, '.next', 'BUILD_ID'));
 const required = process.env.CI === 'true';
+
+function extractCspDirective(csp: string, name: string): string | undefined {
+  return csp
+    .split(';')
+    .map((part) => part.trim())
+    .find((part) => part === name || part.startsWith(`${name} `));
+}
 
 const freePort = () =>
   new Promise<number>((done, fail) => {
@@ -77,7 +84,12 @@ describe.skipIf(!built && !required)('headers sent by the running server', () =>
     expect(csp).toContain("default-src 'self'");
     expect(csp).toContain("frame-ancestors 'none'");
     expect(csp).toContain("object-src 'none'");
-    expect(csp).toContain("form-action 'self' https://auth.arcanada.ai");
+    expect(extractCspDirective(csp, 'form-action')).toBe(
+      "form-action 'self' https://auth.arcanada.ai",
+    );
+    expect(extractCspDirective(csp, 'connect-src')).toBe(
+      "connect-src 'self' https://api.muneral.com wss://api.muneral.com https://auth.arcanada.ai",
+    );
   });
 });
 
@@ -102,5 +114,62 @@ describe('next.config.ts security header policy (MUN-0006 D-08)', () => {
     expect(buildContentSecurityPolicy('https://auth.example.test/oidc')).toContain(
       "form-action 'self' https://auth.example.test",
     );
+    expect(resolveApiConnectOrigins(undefined)).toEqual([
+      'https://api.muneral.com',
+      'wss://api.muneral.com',
+    ]);
+    expect(resolveApiConnectOrigins('http://localhost:3500/api/v1')).toEqual([
+      'http://localhost:3500',
+      'ws://localhost:3500',
+    ]);
+    expect(resolveApiConnectOrigins('javascript:alert(1)')).toEqual([
+      'https://api.muneral.com',
+      'wss://api.muneral.com',
+    ]);
+    const strictCsp = buildContentSecurityPolicy(undefined, undefined);
+    expect(extractCspDirective(strictCsp, 'connect-src')).toBe(
+      "connect-src 'self' https://api.muneral.com wss://api.muneral.com https://auth.arcanada.ai",
+    );
+    expect(extractCspDirective(strictCsp, 'form-action')).toBe(
+      "form-action 'self' https://auth.arcanada.ai",
+    );
+    // Userinfo stripping: only scheme + host (+ port) origin is emitted, never user@ or paths.
+    expect(resolveApiConnectOrigins('https://user@host.example.test/path')).toEqual([
+      'https://host.example.test',
+      'wss://host.example.test',
+    ]);
+    expect(resolveApiConnectOrigins('https://user:secret@api.example.test:8443/v1')).toEqual([
+      'https://api.example.test:8443',
+      'wss://api.example.test:8443',
+    ]);
+    expect(resolveOidcFormActionOrigin('https://user@auth.example.test/oidc')).toBe(
+      'https://auth.example.test',
+    );
+    // Uppercase scheme/host normalizes identically to lowercase.
+    expect(resolveApiConnectOrigins('HTTPS://API.MUNERAL.COM/V1')).toEqual(
+      resolveApiConnectOrigins('https://api.muneral.com/v1'),
+    );
+    expect(resolveOidcFormActionOrigin('HTTPS://AUTH.ARCANADA.AI/OIDC')).toBe(
+      resolveOidcFormActionOrigin('https://auth.arcanada.ai/oidc'),
+    );
+    // Non-loopback plain HTTP falls back safely; IPv6 loopback and custom HTTPS port are preserved.
+    expect(resolveApiConnectOrigins('http://api.example.test/v1')).toEqual([
+      'https://api.muneral.com',
+      'wss://api.muneral.com',
+    ]);
+    expect(resolveApiConnectOrigins('http://[::1]:3500/api')).toEqual([
+      'http://[::1]:3500',
+      'ws://[::1]:3500',
+    ]);
+    // Wildcard hostnames must be rejected so a config typo cannot inject a CSP wildcard.
+    expect(resolveApiConnectOrigins('https://*.example')).toEqual([
+      'https://api.muneral.com',
+      'wss://api.muneral.com',
+    ]);
+    expect(resolveApiConnectOrigins('https://*.example.com/v1')).toEqual([
+      'https://api.muneral.com',
+      'wss://api.muneral.com',
+    ]);
+    expect(resolveOidcFormActionOrigin('https://*.example')).toBe('https://auth.arcanada.ai');
   });
 });

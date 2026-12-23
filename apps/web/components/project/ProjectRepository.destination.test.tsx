@@ -12,7 +12,7 @@ describe('repository destination disclosure', () => {
     const destination = screen.getByText('github.com:8443/Arcanada-one/muneral');
     expect(destination).toBeVisible();
     expect(destination).toHaveClass('break-words');
-    expect(destination).toHaveStyle({ overflowWrap: 'anywhere' });
+    expect(destination).toHaveClass('[overflow-wrap:anywhere]');
     expect(screen.getByRole('link', { name: 'Open repository' })).toHaveAttribute('href', repoUrl);
     expect(screen.getByRole('link', { name: 'Open repository' })).toHaveAttribute('target', '_blank');
     expect(screen.getByRole('link', { name: 'Open repository' })).toHaveAttribute('rel', 'noopener noreferrer');

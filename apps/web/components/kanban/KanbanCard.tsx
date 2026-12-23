@@ -72,6 +72,8 @@ export function KanbanCard({ task, wsSlug, projSlug, onMoveStatus }: KanbanCardP
       onKeyDown={(event) => {
         if (
           (event.key === 'm' || event.key === 'M') &&
+          !event.repeat &&
+          !menuOpen &&
           !event.ctrlKey &&
           !event.metaKey &&
           !event.altKey &&
@@ -153,6 +155,7 @@ export function KanbanCard({ task, wsSlug, projSlug, onMoveStatus }: KanbanCardP
             <DropdownMenuTrigger asChild>
               <button
                 type="button"
+                data-task-move-trigger={task.id}
                 aria-label={t('Move {title} to another status', { title: task.title })}
                 title={t('Move status')}
                 className="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"

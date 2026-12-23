@@ -15,7 +15,8 @@ import { sortableKeyboardCoordinates } from '@dnd-kit/sortable';
 import { useSession } from 'next-auth/react';
 import { KanbanColumn } from './KanbanColumn';
 import { KanbanCard } from './KanbanCard';
-import { useTasks, useUpdateTaskStatus, type Task } from '@/lib/api/tasks';
+import { ReviewDoneConfirmDialog } from '@/components/task/ReviewDoneConfirmDialog';
+import { isExecutionEpochConflictError, useTasks, useUpdateTaskStatus, type Task } from '@/lib/api/tasks';
 import { createKanbanWsClient, type KanbanWsClient } from '@/lib/ws/kanban';
 import { Button } from '@/components/ui/button';
 import { taskDetailHref } from '@/lib/task-detail-href';
@@ -43,6 +44,10 @@ export function KanbanBoard({ projectId, wsSlug, projSlug }: KanbanBoardProps) {
   const { data: session } = useSession();
   const [pollingEnabled, setPollingEnabled] = useState(false);
   const [activeTask, setActiveTask] = useState<Task | null>(null);
+  const [pendingReviewDoneTask, setPendingReviewDoneTask] = useState<Task | null>(null);
+  const [reviewDoneSubmitting, setReviewDoneSubmitting] = useState(false);
+  const lastReviewDoneTaskIdRef = useRef<string | null>(null);
+  const reviewDoneSubmittingRef = useRef(false);
   const wsClientRef = useRef<KanbanWsClient | null>(null);
 
   const { data: tasksResult, refetch } = useTasks(projectId, {});
@@ -121,11 +126,16 @@ export function KanbanBoard({ projectId, wsSlug, projSlug }: KanbanBoardProps) {
   // feedback on project changes; individual mutation promises check the scope again because
   // an earlier request can fail after the user has moved to another project.
   const statusScope = useMemo(() => ({ projectId }), [projectId]);
-  const [statusError, setStatusError] = useState<{ attempt: number } | null>(null);
+  const [statusError, setStatusError] = useState<{
+    attempt: number;
+    kind: 'generic' | 'conflict';
+  } | null>(null);
   const [renderedStatusScope, setRenderedStatusScope] = useState(statusScope);
   if (renderedStatusScope !== statusScope) {
     setRenderedStatusScope(statusScope);
     setStatusError(null);
+    setPendingReviewDoneTask(null);
+    setReviewDoneSubmitting(false);
   }
   const currentStatusScopeRef = useRef<object>(statusScope);
   const moveAttemptRef = useRef(0);
@@ -133,22 +143,30 @@ export function KanbanBoard({ projectId, wsSlug, projSlug }: KanbanBoardProps) {
 
   useLayoutEffect(() => {
     currentStatusScopeRef.current = statusScope;
+    reviewDoneSubmittingRef.current = false;
   }, [statusScope]);
 
   const changeStatus = useCallback(
-    (taskId: string, status: TaskStatus) => {
+    (taskId: string, status: TaskStatus, expectedExecutionEpoch?: number): Promise<void> => {
       const scope = statusScope;
       const attempt = moveAttemptRef.current + 1;
       moveAttemptRef.current = attempt;
       setCurrentMoveAttempt(attempt);
       setStatusError(null);
-      void updateStatus.mutateAsync({ taskId, status }).catch(() => {
-        if (currentStatusScopeRef.current === scope && moveAttemptRef.current === attempt) {
-          setStatusError({ attempt });
-        }
-      });
+      return updateStatus
+        .mutateAsync({ taskId, status, expectedExecutionEpoch })
+        .then(() => undefined)
+        .catch((error: unknown) => {
+          const isConflict = isExecutionEpochConflictError(error);
+          if (isConflict) {
+            void refetch();
+          }
+          if (currentStatusScopeRef.current === scope && moveAttemptRef.current === attempt) {
+            setStatusError({ attempt, kind: isConflict ? 'conflict' : 'generic' });
+          }
+        });
     },
-    [statusScope, updateStatus],
+    [refetch, statusScope, updateStatus],
   );
   const currentStatusError = statusError?.attempt === currentMoveAttempt ? statusError : null;
 
@@ -201,6 +219,20 @@ export function KanbanBoard({ projectId, wsSlug, projSlug }: KanbanBoardProps) {
     return () => clearInterval(timer);
   }, [pollingEnabled, refetch]);
 
+  const requestStatusChange = useCallback(
+    (taskId: string, newStatus: TaskStatus) => {
+      const task = tasks.find((item) => item.id === taskId);
+      if (task && task.status === 'review' && newStatus === 'done') {
+        lastReviewDoneTaskIdRef.current = task.id;
+        // Snapshot the task version shown when the dialog opens so confirmation is bound to it.
+        setPendingReviewDoneTask({ ...task });
+        return;
+      }
+      changeStatus(taskId, newStatus);
+    },
+    [tasks, changeStatus],
+  );
+
   const handleDragStart = useCallback(
     (event: { active: { id: string | number } }) => {
       const task = tasks.find((t) => t.id === String(event.active.id));
@@ -225,7 +257,7 @@ export function KanbanBoard({ projectId, wsSlug, projSlug }: KanbanBoardProps) {
       if (KANBAN_STATUSES.includes(overId as TaskStatus)) {
         const newStatus = overId as TaskStatus;
         if (task.status !== newStatus && isValidTransition(task.status, newStatus)) {
-          changeStatus(taskId, newStatus);
+          requestStatusChange(taskId, newStatus);
         }
         return;
       }
@@ -237,10 +269,10 @@ export function KanbanBoard({ projectId, wsSlug, projSlug }: KanbanBoardProps) {
         overTask.status !== task.status &&
         isValidTransition(task.status, overTask.status)
       ) {
-        changeStatus(taskId, overTask.status);
+        requestStatusChange(taskId, overTask.status);
       }
     },
-    [tasks, changeStatus],
+    [tasks, requestStatusChange],
   );
 
   return (
@@ -286,7 +318,11 @@ export function KanbanBoard({ projectId, wsSlug, projSlug }: KanbanBoardProps) {
 
       {currentStatusError && (
         <p role="alert" className="mb-3 text-sm text-destructive">
-          {t('Could not change the task status. Try again.')}
+          {currentStatusError.kind === 'conflict'
+            ? t(
+                'This work item changed while the dialog was open. The list has been reloaded — review the updated item before approving.',
+              )
+            : t('Could not change the task status. Try again.')}
         </p>
       )}
 
@@ -310,7 +346,7 @@ export function KanbanBoard({ projectId, wsSlug, projSlug }: KanbanBoardProps) {
               wsSlug={wsSlug}
               projSlug={projSlug}
               activeDragStatus={activeTask?.status ?? null}
-              onMoveStatus={changeStatus}
+              onMoveStatus={requestStatusChange}
             />
           ))}
         </div>
@@ -323,6 +359,56 @@ export function KanbanBoard({ projectId, wsSlug, projSlug }: KanbanBoardProps) {
           ) : null}
         </DragOverlay>
       </DndContext>
+
+      <ReviewDoneConfirmDialog
+        open={pendingReviewDoneTask !== null}
+        taskId={pendingReviewDoneTask?.id ?? ''}
+        taskTitle={pendingReviewDoneTask?.title ?? ''}
+        executionEpoch={pendingReviewDoneTask?.executionEpoch ?? null}
+        pending={reviewDoneSubmitting || updateStatus.isPending}
+        getReturnFocusTarget={() => {
+          const targetId = pendingReviewDoneTask?.id ?? lastReviewDoneTaskIdRef.current;
+          if (!targetId) return null;
+          const triggers = document.querySelectorAll<HTMLElement>('[data-task-move-trigger]');
+          for (const el of triggers) {
+            if (el.getAttribute('data-task-move-trigger') === targetId) {
+              return el;
+            }
+          }
+          return null;
+        }}
+        onCancel={() => {
+          if (!reviewDoneSubmittingRef.current && !updateStatus.isPending) {
+            setPendingReviewDoneTask(null);
+          }
+        }}
+        onConfirm={() => {
+          if (
+            !pendingReviewDoneTask ||
+            reviewDoneSubmittingRef.current ||
+            updateStatus.isPending
+          ) {
+            return;
+          }
+          reviewDoneSubmittingRef.current = true;
+          setReviewDoneSubmitting(true);
+          const targetId = pendingReviewDoneTask.id;
+          const expectedEpoch =
+            typeof pendingReviewDoneTask.executionEpoch === 'number' &&
+            Number.isInteger(pendingReviewDoneTask.executionEpoch) &&
+            pendingReviewDoneTask.executionEpoch >= 1
+              ? pendingReviewDoneTask.executionEpoch
+              : undefined;
+          const scope = statusScope;
+          void changeStatus(targetId, 'done', expectedEpoch).finally(() => {
+            if (currentStatusScopeRef.current === scope) {
+              reviewDoneSubmittingRef.current = false;
+              setReviewDoneSubmitting(false);
+              setPendingReviewDoneTask(null);
+            }
+          });
+        }}
+      />
     </div>
   );
 }
