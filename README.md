@@ -119,8 +119,8 @@ curl -X POST https://api.muneral.com/api/v1/migration/batches \
 ## Links
 
 - [muneral.com](https://muneral.com) — Landing page
-- [Arcanada Ecosystem](https://arcanada.ai) — Part of Arcanada
+- [Laboratory of Autonomous Systems and Technologies (LAST)](https://arcanada.ai) — Arcanada Laboratory
 
 ## License
 
-MIT — Part of the [Arcanada Ecosystem](https://arcanada.ai)
+MIT — A project of the [Arcanada Laboratory (LAST)](https://arcanada.ai)

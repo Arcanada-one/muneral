@@ -39,7 +39,7 @@
     },
     {
       "id": "G4",
-      "statement": "Keep CI-to-production delivery within the 5-minute ecosystem ceiling",
+      "statement": "Keep CI-to-production delivery within the 5-minute laboratory ceiling",
       "metric": "lead_time",
       "target": "<=5 minutes",
       "horizon": "2026-12-31",

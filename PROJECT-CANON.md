@@ -11,7 +11,7 @@ Authored by `Muneral-Brain` (`arcanada`), delivered to `Arcanada-one/muneral` `m
 | Repository | Arcanada-one/muneral |
 | Space | arcanada (`spaces/arcanada/space.yml`, id `muneral`) |
 | Task prefix / Muneral project | MUN / `munera` (`e1696c17-7d4d-4072-b1aa-015db9baa638`) |
-| Owner role(s) | `Muneral-Brain` (product, architecture, acceptance, project canon, evolution ledger); `Arcana-Brain` (ecosystem priority); `Arcana-Design` (web/landing UX & UI) |
+| Owner role(s) | `Muneral-Brain` (product, architecture, acceptance, project canon, evolution ledger); `Arcana-Brain` (laboratory priority); `Arcana-Design` (web/landing UX & UI) |
 | Integrator | `Arcana-SWE` (sole executor/integrator in canonical `/home/dev/arcanada/Projects/Muneral/code` on `main`) |
 | Status | active (`api.muneral.com` live; `app.muneral.com` dormant behind compose profile `web`, HTTP 502 as of 2026-12-16) |
 | Canon revision | r2, 2026-12-17 |
@@ -28,7 +28,7 @@ Authored by `Muneral-Brain` (`arcanada`), delivered to `Arcanada-one/muneral` `m
 | G1 | Deliver ready Muneral items to verified production faster | `ready_to_prod_lead_time_p50` | Reduce p50 by >=25% vs initial measured baseline (baseline NOT_MEASURED) | 2027-Q1 |
 | G2 | Enforce review and evidence discipline on every completed item | `reviewed_done_share` | >=95% of `done` transitions pass through `review` with linked CONTENT evidence and non-author assessor | 2027-Q1 |
 | G3 | Eliminate misleading agent API failures (including short-UUID false 403s) | `agent_api_false_403_and_error_rate` | 0% false-403 on malformed UUIDs; total unexpected 4xx/5xx <1% | 2027-Q1 |
-| G4 | Keep CI-to-production delivery within the 5-minute ecosystem ceiling | `lead_time` | <=5 minutes from push on `main` to verified `/health` read-back | 2026-12-31 |
+| G4 | Keep CI-to-production delivery within the 5-minute laboratory ceiling | `lead_time` | <=5 minutes from push on `main` to verified `/health` read-back | 2026-12-31 |
 | G5 | Publish weekly measured self-reports and reach first independent L2 certificate | `demonstrated_autonomy_level` | Weekly `reports/self-report.json` fresh <=7 days; independent L2 certificate issued | 2027-Q1 |
 
 - **Non-goals:** Not a mail transport (use Collective Mailbox), not a secret store (secrets live under host-protected credentials or Custodium), not an external publisher (Publisher mandate applies), and not an execution runtime/orchestrator.

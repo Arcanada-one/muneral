@@ -22,7 +22,7 @@
  *
  * THE SHAPE follows Model Connector's `/health` `build` field (A2-144/A2-228,
  * src/health/build-info.ts) on purpose: one vocabulary for "which commit is answering" across the
- * ecosystem's health endpoints. Muneral requires the FULL 40-hex object id, because the deploy has
+ * health endpoints of the laboratory's services. Muneral requires the FULL 40-hex object id, because the deploy has
  * it (`$GITHUB_SHA`) and a probe asserting a fixed width is a probe that can go red on a truncated
  * or templated value.
  */
