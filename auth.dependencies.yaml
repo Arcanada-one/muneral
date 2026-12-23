@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "service": {
+    "id": "arc.munera",
+    "name": "Muneral Arcana",
+    "domain": "muneral.com",
+    "repo": "https://github.com/Arcanada-one/muneral"
+  },
+  "depends_on": [
+    {
+      "target": "arc.auth",
+      "integration": "oidc-rp",
+      "client_id": "arc_muneral_web",
+      "grant_types": ["authorization_code", "refresh_token"],
+      "scopes": ["openid", "offline_access", "muneral:api"],
+      "auth_arcana_min_version": null
+    }
+  ],
+  "provides": [
+    {
+      "id": "arc.munera.api",
+      "type": "rest-api",
+      "base_url": "https://api.muneral.com/api/v1",
+      "requires_auth": true,
+      "audience": "urn:arcanada:muneral:api"
+    }
+  ],
+  "owners": ["operator"],
+  "last_validated": null
+}

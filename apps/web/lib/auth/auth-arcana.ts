@@ -116,10 +116,21 @@ export async function verifyIdToken(config: OidcConfig, idToken: string): Promis
  * dropped, so the earlier verified one stays. The refresh itself stands: the refresh token has
  * already rotated, and discarding the response would lose the new one.
  */
-async function verifiedOrNone(config: OidcConfig, idToken: unknown): Promise<string | undefined> {
-  if (typeof idToken !== 'string') return undefined;
+async function verifiedOrNone(
+  config: OidcConfig,
+  idToken: unknown,
+  originalIdToken: string | undefined,
+  requestedAt: number,
+): Promise<string | undefined> {
+  if (typeof idToken !== 'string' || !originalIdToken) return undefined;
   try {
-    await verifyIdToken(config, idToken);
+    const { jwksUri } = await discover(config);
+    await verifySignedIdToken(idToken, {
+      jwksUri,
+      issuer: config.issuer,
+      audience: config.clientId,
+      refresh: { originalIdToken, requestedAt },
+    });
     return idToken;
   } catch {
     // Neither the token nor the error is logged.
@@ -146,10 +157,12 @@ export class RefreshRefused extends Error {
 export async function refreshTokens(
   config: OidcConfig,
   refreshToken: string,
+  originalIdToken?: string,
 ): Promise<RefreshedTokens> {
   const { tokenEndpoint } = await discover(config);
   const body = new URLSearchParams({ grant_type: 'refresh_token', refresh_token: refreshToken });
   await authenticate(config, body);
+  const requestedAt = Math.floor(Date.now() / 1000);
   const response = await fetch(tokenEndpoint, {
     method: 'POST',
     headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' },
@@ -166,7 +179,7 @@ export async function refreshTokens(
   return {
     accessToken: data.access_token,
     refreshToken: typeof data.refresh_token === 'string' ? data.refresh_token : undefined,
-    idToken: await verifiedOrNone(config, data.id_token),
+    idToken: await verifiedOrNone(config, data.id_token, originalIdToken, requestedAt),
     expiresInSeconds:
       typeof data.expires_in === 'number' && data.expires_in > 0 ? data.expires_in : 300,
   };

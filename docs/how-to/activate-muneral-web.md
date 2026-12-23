@@ -1,55 +1,57 @@
-# How to activate the Muneral web app (app.muneral.com)
+# Activate Muneral Web
 
-`apps/web` is the Next.js front end served at `https://app.muneral.com`. nginx on the production host
-proxies that name to `127.0.0.1:3501`. The `muneral-web` service in `docker-compose.prod.yml` is
-**defined but dormant**: it sits under the compose profile `web`, so the deploy broker's default
-`docker compose -p muneral -f docker-compose.prod.yml build` and `up -d` (no service argument, no
-`--profile`) neither build nor start it. Merging the descriptors changes nothing on production, and
-`muneral-api` (the fleet task system) is untouched.
+The production proxy for `app.muneral.com` forwards to `127.0.0.1:3501`. The web service is part
+of the default production Compose stack. The existing deploy broker builds and starts it
+with the API. The deploy workflow checks API health. The web container checks its own
+login page, and the operator checks the web service over loopback after deployment.
 
-Measure the dormancy without starting anything (a stand-in env file is enough):
+## Prepare the identity provider and runtime configuration
 
+Before merging an activation change, register the Muneral Web client with Auth Arcana.
+The confidential client uses authorization code with PKCE and `private_key_jwt`. Register
+`https://app.muneral.com/api/auth/callback/arcanada` as the callback and
+`https://app.muneral.com/login` as the post-logout redirect. Enable `openid`,
+`offline_access`, and the Muneral API scope for the Muneral API resource. Check that the
+deployed API accepts this client's access tokens over both HTTP and the Kanban socket,
+and that the application's authorization policy is in force.
+
+Provision the root-owned file `/etc/muneral/web-runtime.env` through the approved secret
+delivery process, with mode `0600`. Use only the following names.
+
+| Name | Purpose |
+| --- | --- |
+| `AUTH_ARCANA_ISSUER` | Auth Arcana issuer |
+| `AUTH_ARCANA_CLIENT_ID` | Registered client identifier |
+| `AUTH_ARCANA_CLIENT_PRIVATE_KEY` | Client assertion signing key |
+| `AUTH_ARCANA_CLIENT_KEY_ID` | Optional key identifier for the assertion |
+| `AUTH_URL` | Public app origin, used for callbacks and host trust |
+| `NEXTAUTH_SECRET` | Web session-cookie encryption secret |
+
+The web environment file is scoped to the web container and lives outside the Docker
+build context. Keep it separate from the API's environment. Confirm the names without
+printing values. The descriptor uses Compose's optional env-file syntax, which requires
+Docker Compose 2.24 or later. An absent file leaves the OIDC provider disabled. Treat
+completed configuration and the HTTP/socket acceptance checks as activation prerequisites.
+
+## Verify the rollout
+
+1. Confirm the exact reviewed candidate passed the web image smoke check and the browser
+   session and Kanban check.
+2. Deploy through the standard broker-backed main workflow. Check that its API health probe
+   passed. Require HTTP 200 from `http://127.0.0.1:3501/login` and check the web container
+   health. Keep the existing loopback binding and nginx route.
+3. Check the public `/login` path and the API's version on `/health`. Use an authorized
+   test identity to verify OIDC sign-in, an API read, a Kanban subscription, and sign-out.
+   An HTTP 200 on `/login` only verifies that the web server responds.
+
+## Roll back
+
+Revert the activation PR through the standard review and deployment route. Compose can
+leave a running web container after the profile is restored. From the broker-managed
+checkout, an authorized operator can stop only the web service using:
+
+```sh
+docker compose -p muneral -f docker-compose.prod.yml --profile web stop muneral-web
 ```
-docker compose -f docker-compose.prod.yml config --services              # muneral-api only
-docker compose -f docker-compose.prod.yml --profile web config --services  # muneral-api, muneral-web
-```
 
-## 1. Environment the web needs when activated
-
-Names only. Values live in the root-owned deploy environment on the host, never in this repository, a
-pull request or a task comment.
-
-| Variable | Read by | Kind | Where it must live |
-|---|---|---|---|
-| `NEXTAUTH_SECRET` | `apps/web/lib/auth/nextauth.ts` | secret, runtime | root-owned deploy env file; interpolated into the container by `docker-compose.prod.yml` (`${NEXTAUTH_SECRET:-}`, empty if undefined) |
-| `GITHUB_CLIENT_ID` | `apps/web/lib/auth/nextauth.ts` | login provider setting, runtime | root-owned deploy env file; **not yet passed to the container** (add to the `muneral-web` `environment:` in PR-B) |
-| `GITHUB_CLIENT_SECRET` | `apps/web/lib/auth/nextauth.ts` | secret, runtime | same as above; not yet passed to the container |
-| `TELEGRAM_BOT_TOKEN` | `apps/web/lib/auth/nextauth.ts` (Telegram login check) | secret, runtime | same as above; not yet passed to the container |
-| `AUTH_TRUST_HOST` | NextAuth host trust behind the proxy | setting, runtime | set to `"true"` in the compose service |
-| `NEXT_PUBLIC_API_URL` | `apps/web/lib/api/client.ts` | public, **build arg** | compose `build.args` (`https://api.muneral.com`; the client appends `/api/v1` itself) |
-| `NEXT_PUBLIC_TELEGRAM_BOT_NAME` | `apps/web/app/(auth)/login/LoginForm.tsx` | public, build-time inlined | not yet a build arg; defaults to `MuneralBot` in code |
-| `NEXT_PUBLIC_APP_URL` | `apps/web/app/(auth)/login/LoginForm.tsx` | public, build-time inlined | not yet a build arg; empty means a relative Telegram callback URL |
-
-Anything with a `NEXT_PUBLIC_` prefix is inlined into the browser bundle at build time and is public by
-construction: never route a secret through it.
-
-The web container gets **no** `env_file`: the API's `.env` holds database and signing secrets that a
-browser-facing process must not carry.
-
-Check on the host by name only, without printing values, that the runtime names above exist in the
-deploy env file before activating.
-
-## 2. Activation steps (PR-B)
-
-1. Confirm the names in section 1 exist in the deploy environment, and pass the runtime ones the
-   service still lacks (`GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `TELEGRAM_BOT_TOKEN`) through the
-   `muneral-web` `environment:` block; add the two public build arguments if the login page needs them.
-2. Remove the `profiles: [web]` line from `muneral-web` in `docker-compose.prod.yml`. From then on the
-   broker's default build/up includes the web.
-3. Add a `Wait for web healthy` step to the existing deploy job in `.github/workflows/ci.yml`, after
-   the stack is brought up: poll `http://127.0.0.1:3501/login` every 5 s for up to 24 attempts, and
-   fail the job with the broker logs otherwise. This is a workflow change, so it needs its own review.
-4. Update `apps/api/test/web-deploy.contract.spec.ts`: drop the profile assertions and assert the probe
-   step.
-5. After the deploy, measure `https://app.muneral.com/login` from outside and confirm
-   `muneral-api` `/health` is unchanged.
+Verify the web port no longer listens and the API health check still succeeds.

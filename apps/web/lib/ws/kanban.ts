@@ -34,7 +34,7 @@ export type KanbanEventHandler = (event: KanbanEvent) => void;
 
 export interface KanbanWsOptions {
   apiUrl: string;
-  workspaceId: string;
+  projectId: string;
   accessToken: string;
   onEvent: KanbanEventHandler;
   onConnect?: () => void;
@@ -58,22 +58,22 @@ export class KanbanWsClient {
   }
 
   connect(): void {
-    const { apiUrl, workspaceId, accessToken } = this.options;
+    const { apiUrl, projectId, accessToken } = this.options;
 
-    this.socket = io(apiUrl, {
-      path: '/ws',
-      query: { workspaceId },
+    const socket = io(new URL('/kanban', apiUrl).href, {
       auth: { token: accessToken },
       reconnection: false, // We manage reconnection manually
       transports: ['websocket'],
     });
+    this.socket = socket;
 
-    this.socket.on('connect', () => {
+    socket.on('connect', () => {
       this.isConnected = true;
       this.reconnectAttempts = 0;
       this.stopPolling();
       this.options.onConnect?.();
       this.options.onPollingCancelled?.();
+      socket.emit('join:project', { projectId });
     });
 
     this.socket.on('disconnect', () => {
