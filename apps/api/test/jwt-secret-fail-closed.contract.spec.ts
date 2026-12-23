@@ -1,8 +1,9 @@
 // MUN-HYG: the JWT signing secret has NO default. Without JWT_SECRET the API
-// refuses to start (module construction / config time); with it, behaviour is
-// unchanged. Nothing here prints or asserts a real secret: the value used is a
-// throwaway string defined in this test.
+// refuses to start (module construction / config time); with it, every consumer
+// uses the key derived from it. Nothing here prints or asserts a real secret: the
+// value used is a throwaway string defined in this test.
 import { jest } from '@jest/globals';
+import { createHmac } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as url from 'node:url';
@@ -14,6 +15,10 @@ const apiRoot = path.resolve(path.dirname(url.fileURLToPath(import.meta.url)), '
 const srcRoot = path.join(apiRoot, 'src');
 const OLD_PUBLIC_DEFAULT = ['change-me', 'in-production'].join('-');
 const TEST_VALUE = 'contract-test-only-' + '5d2b7c91e0a346f8'.repeat(3);
+
+/** Written out, not imported: raising the version in jwt-secret.ts is a decision to repeat here. */
+const LABEL = 'muneral-jwt-key:v2';
+const derived = (secret: string) => createHmac('sha256', secret).update(LABEL).digest('hex');
 
 const FOUR_CONSUMERS = [
   'auth/auth.module.ts',
@@ -91,22 +96,22 @@ describe('JWT_SECRET fails closed', () => {
     });
   });
 
-  describe('(b) set: behaviour is unchanged', () => {
-    it('getJwtSecret returns the configured value verbatim', () => {
-      process.env.JWT_SECRET = TEST_VALUE;
-      expect(getJwtSecret()).toBe(TEST_VALUE);
+  describe('(b) set: every consumer uses the derived key', () => {
+    it.each([TEST_VALUE, `${TEST_VALUE}-other`])('getJwtSecret is HMAC-SHA-256 of the version under the secret (%#)', (secret) => {
+      process.env.JWT_SECRET = secret;
+      expect(getJwtSecret()).toBe(derived(secret));
     });
 
     it('accepts 64 trimmed characters', () => {
       const value = 'x'.repeat(64);
       process.env.JWT_SECRET = value;
-      expect(getJwtSecret()).toBe(value);
+      expect(getJwtSecret()).toBe(derived(value));
     });
 
-    it('accepts a 64-character value padded with surrounding spaces and returns it verbatim', () => {
+    it('accepts a 64-character value padded with surrounding spaces and derives from it untrimmed', () => {
       const value = ` ${'x'.repeat(64)} `;
       process.env.JWT_SECRET = value;
-      expect(getJwtSecret()).toBe(value);
+      expect(getJwtSecret()).toBe(derived(value));
     });
 
     it('JwtStrategy constructs', () => {
@@ -114,14 +119,14 @@ describe('JWT_SECRET fails closed', () => {
       expect(() => new JwtStrategy({} as never)).not.toThrow();
     });
 
-    it('KanbanGateway verifies with the configured secret', async () => {
+    it('KanbanGateway verifies with the derived key', async () => {
       process.env.JWT_SECRET = TEST_VALUE;
       const jwtService = { verify: jest.fn().mockReturnValue({ sub: 'u1', type: 'access' }) };
       const authService = { validateJwtPayload: jest.fn<() => Promise<unknown>>().mockResolvedValue({ id: 'u1' }) };
       const gateway = new KanbanGateway(jwtService as never, {} as never, authService as never);
       const socket = { handshake: { auth: { token: 't' } }, data: {} as Record<string, unknown>, disconnect: jest.fn() };
       await gateway.handleConnection(socket as never);
-      expect(jwtService.verify).toHaveBeenCalledWith('t', { secret: TEST_VALUE });
+      expect(jwtService.verify).toHaveBeenCalledWith('t', { secret: derived(TEST_VALUE) });
       expect(socket.data['userId']).toBe('u1');
       expect(socket.disconnect).not.toHaveBeenCalled();
     });
@@ -149,6 +154,38 @@ describe('JWT_SECRET fails closed', () => {
           .flatMap((line, i) => (PATTERN.test(line) ? [`${path.relative(apiRoot, f)}:${i + 1}`] : [])),
       );
       expect(hits).toEqual([]);
+    });
+  });
+
+  describe('(d) repo-wide: one reader of JWT_SECRET, and no other signer or verifier of its tokens', () => {
+    const repoRoot = path.resolve(apiRoot, '..', '..');
+    const SKIPPED = new Set(['node_modules', 'dist', '.next', 'test', '__tests__', 'coverage']);
+    const CODE = /\.(?:[cm]?[jt]sx?|py|sh)$/;
+    const files = (dir: string): string[] =>
+      fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
+        if (e.isDirectory()) return SKIPPED.has(e.name) ? [] : files(path.join(dir, e.name));
+        return e.isFile() && CODE.test(e.name) && !/\.(?:test|spec)\./.test(e.name) ? [path.join(dir, e.name)] : [];
+      });
+    const code = ['apps', 'packages', 'scripts'].flatMap((dir) => files(path.join(repoRoot, dir)));
+    const naming = (pattern: RegExp) =>
+      code.filter((f) => pattern.test(fs.readFileSync(f, 'utf8'))).map((f) => path.relative(srcRoot, f)).sort();
+
+    it('looks at the API, the web app, the packages and the scripts', () => {
+      for (const dir of ['apps/api/src/', 'apps/api/scripts/', 'apps/web/lib/', 'packages/types/', 'scripts/']) {
+        expect(code.some((f) => path.relative(repoRoot, f).startsWith(dir))).toBe(true);
+      }
+    });
+
+    it('only jwt-secret.ts names the variable', () => {
+      expect(naming(/(?<!\w)JWT_SECRET(?!\w)/)).toEqual(['auth/jwt-secret.ts']);
+    });
+
+    it('only the four consumers take the key', () => {
+      expect(naming(/getJwtSecret/)).toEqual([...FOUR_CONSUMERS, 'auth/jwt-secret.ts'].sort());
+    });
+
+    it('only the four consumers configure a JWT library with a key', () => {
+      expect(naming(/JwtModule\s*\.|new\s+(?:Nest)?JwtService\s*\(|secretOrKey|jsonwebtoken|jwtService\s*\.\s*\w+\([^)]*\bsecret\b/s)).toEqual(FOUR_CONSUMERS);
     });
   });
 });
