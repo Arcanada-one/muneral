@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Fail when CI, tests or scripts of this repository would start a PostgreSQL server.
 
-A text check, not a proof. It reads .github/workflows, follows what a run line executes (local scripts,
+A text check, not a proof. A green result does NOT see: a GenericContainer of a database image in test code,
+compose started from test code, a server started through init.d, an image name held in a variable.
+
+It reads .github/workflows, follows what a run line executes (local scripts,
 package.json scripts, make, compose files, local composite actions) and reads all test and script files.
 It refuses what it cannot see: a service image that is not on the allowed list, a compose command with no
 readable compose file, a remote reusable workflow that is not on the reviewed list.

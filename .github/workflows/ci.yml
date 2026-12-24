@@ -203,6 +203,8 @@ jobs:
       )
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Show what is NOT_MEASURED
+        run: python3 -I -B scripts/ci/database_tests.py --report
       - name: Prepare reports directory
         if: needs.tested-tree.outputs.reuse != 'true'
         run: mkdir -p reports
@@ -233,6 +235,7 @@ jobs:
           run_no_database_server() {
             python3 -I -B scripts/ci/test_no_database_server.py &&
             python3 -I -B scripts/ci/no_database_server.py &&
+            python3 -I -B scripts/ci/test_database_tests.py &&
             python3 -I -B scripts/ci/database_tests.py --check
           }
 
