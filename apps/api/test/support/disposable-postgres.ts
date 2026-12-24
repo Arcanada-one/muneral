@@ -1,35 +1,22 @@
 // MUN-0021: task-owned disposable PostgreSQL harness.
 //
 // Every empirical database proof in this task runs against a uniquely named
-// throwaway target. Two provisioning modes exist, because the two environments
-// that must run these proofs have different capabilities:
-//
-//   container — spawn a uniquely named PostgreSQL container on a dynamic
-//               loopback port. Used on a developer machine with docker access.
-//
-//   database  — create a uniquely named database on an already-ephemeral
-//               PostgreSQL server and drop it afterwards. Used on the CI
-//               runner, which deliberately has no docker escalation (SEC-0028)
-//               but does provide a per-job PostgreSQL service container.
+// throwaway database on a server that already exists. This helper creates the
+// database and drops it afterwards. It starts no server of its own.
 //
 // Selection order (planDisposablePostgresProvision):
-//   1. Explicit MUN0021_PG_BASE_URL, when non-empty, selects database mode
-//      after assertEphemeralBase and BEFORE any Docker/sudo probe. Invalid
-//      explicit input fails closed with no Docker/DATABASE_URL fallback.
-//   2. Otherwise Docker-first auto mode (docker / sudo -n docker info).
-//   3. Otherwise DATABASE_URL database-mode fallback (also assertEphemeralBase).
+//   1. Explicit MUN0021_PG_BASE_URL, when non-empty, after assertEphemeralBase.
+//      Invalid explicit input fails closed with no DATABASE_URL fallback.
+//   2. Otherwise DATABASE_URL (also assertEphemeralBase).
 //
-// Both modes are task-owned and disposable, and both clean up fail-closed: a
-// surviving container, task-named volume, listening port or leftover database
-// throws, so a leaked resource fails the suite instead of silently persisting.
+// Cleanup is fail-closed: a leftover database throws, so a leaked resource fails
+// the suite instead of silently persisting.
 //
-// If neither mode is available the harness throws. It never degrades to
+// If no base URL is given the harness throws. It never degrades to
 // "skipped but reported green" — an unrun database proof is not a passing one.
 
-import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
-import { createServer } from 'node:net';
 import { join } from 'node:path';
 import * as url from 'node:url';
 import * as path from 'node:path';
@@ -46,9 +33,6 @@ const thisDir = path.dirname(url.fileURLToPath(import.meta.url));
 // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
 const { Client } = nodeRequire('pg');
 
-const PG_IMAGE = 'postgres:16-alpine';
-const PG_USER = 'muneral_test';
-const PG_PASS = 'muneral_test_pass';
 const SAFE_PG_IDENTIFIER = /^[a-zA-Z0-9_]+$/;
 
 /**
@@ -97,11 +81,10 @@ async function assertCleanTemplateClone(
   }
 }
 
-export type ProvisioningMode = 'container' | 'database';
+export type ProvisioningMode = 'database';
 
 export interface DisposablePostgres {
-  /** Unique task-owned identity — container name, or database name in
-   *  database mode. Always task-prefixed. */
+  /** Unique task-owned identity of this target. Always task-prefixed. */
   readonly containerName: string;
   /** How this instance was provisioned. Empty until start(). */
   mode(): ProvisioningMode;
@@ -116,62 +99,17 @@ export interface DisposablePostgres {
 // Helpers
 // ---------------------------------------------------------------------------
 
-function allocatePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const server = createServer();
-    server.unref();
-    server.on('error', reject);
-    server.listen(0, '127.0.0.1', () => {
-      const addr = server.address();
-      if (addr && typeof addr === 'object') {
-        const assigned = addr.port;
-        server.close(() => resolve(assigned));
-      } else {
-        server.close();
-        reject(new Error('Failed to allocate dynamic port'));
-      }
-    });
-  });
-}
+export type DisposableProvisionPlan = { kind: 'database'; baseUrl: string };
 
-/** Resolve how docker can be invoked, or null when it cannot. */
-function resolveDockerCommand(): string[] | null {
-  for (const candidate of [['docker'], ['sudo', '-n', 'docker']]) {
-    const probe = spawnSync(candidate[0], [...candidate.slice(1), 'info'], {
-      encoding: 'utf8',
-      stdio: 'pipe',
-    });
-    if (!probe.error && probe.status === 0) return candidate;
-  }
-  return null;
-}
-
-export type DisposableProvisionPlan =
-  | { kind: 'container'; dockerCmd: string[] }
-  | { kind: 'database'; baseUrl: string };
-
-/**
- * Decide container vs database mode without performing DB work.
- *
- * Explicit `MUN0021_PG_BASE_URL` wins before any Docker/sudo resolution so a
- * CI-owned ephemeral base does not pay for (or depend on) docker probes.
- * `resolveDocker` is injectable so unit controls can prove probe suppression
- * without touching a real daemon.
- */
+/** Pick the base server URL without performing DB work. */
 export function planDisposablePostgresProvision(
   env: NodeJS.ProcessEnv,
-  resolveDocker: () => string[] | null = resolveDockerCommand,
 ): DisposableProvisionPlan {
   const explicit = env.MUN0021_PG_BASE_URL;
   if (explicit !== undefined && explicit !== '') {
-    // Refusal rules run before Docker probes and before any Client/subprocess.
+    // Refusal rules run before any Client.
     assertEphemeralBase(explicit);
     return { kind: 'database', baseUrl: explicit };
-  }
-
-  const dockerCmd = resolveDocker();
-  if (dockerCmd) {
-    return { kind: 'container', dockerCmd };
   }
 
   const base = env.DATABASE_URL;
@@ -181,9 +119,9 @@ export function planDisposablePostgresProvision(
   }
 
   throw new Error(
-    'No disposable PostgreSQL target available: docker is not reachable and ' +
-      'neither MUN0021_PG_BASE_URL nor DATABASE_URL is set. The database proofs ' +
-      'must run — they are not optional coverage.',
+    'No disposable PostgreSQL target: neither MUN0021_PG_BASE_URL nor DATABASE_URL ' +
+      'is set, and this harness starts no server. The database proofs must run — ' +
+      'they are not optional coverage.',
   );
 }
 
@@ -238,34 +176,6 @@ async function waitForReady(url: string, label: string): Promise<void> {
   }
 }
 
-async function waitForPortReleased(
-  port: number,
-  label: string,
-  attempts = 30,
-  delayMs = 500,
-): Promise<{ released: boolean; error?: string }> {
-  for (let i = 0; i < attempts; i += 1) {
-    const listener = spawnSync('ss', ['-tlnp', `sport = :${port}`], {
-      encoding: 'utf8',
-      stdio: 'pipe',
-    });
-    if (listener.error || listener.status !== 0) {
-      return {
-        released: false,
-        error: listener.error?.message ?? String(listener.stderr).slice(0, 300),
-      };
-    }
-    if (!String(listener.stdout).includes('LISTEN')) {
-      if (i > 0) {
-        console.log(`[${label}-pg] Port ${port} released after ${i * delayMs}ms.`);
-      }
-      return { released: true };
-    }
-    await new Promise((r) => setTimeout(r, delayMs));
-  }
-  return { released: false };
-}
-
 /** Swap the database component of a connection string. */
 function withDatabase(url: string, database: string): string {
   const parsed = new URL(url);
@@ -314,35 +224,10 @@ export function createDisposablePostgres(label: string): DisposablePostgres {
   const scratchDatabase = `${baseDatabase}_${suffix}`;
 
   let resolvedMode: ProvisioningMode | '' = '';
-  let dockerCmd: string[] | null = null;
   let assignedPort = 0;
   let connectionString = '';
   let adminUrl = '';
   let started = false;
-
-  function docker(...args: string[]): string {
-    if (!dockerCmd) throw new Error('docker is not available');
-    const result = spawnSync(dockerCmd[0], [...dockerCmd.slice(1), ...args], {
-      encoding: 'utf8',
-      stdio: 'pipe',
-    });
-    if (result.error) throw result.error;
-    if (result.status !== 0) {
-      throw new Error(
-        `docker ${args.join(' ')} exited ${result.status}: ${String(result.stderr ?? '').slice(0, 500)}`,
-      );
-    }
-    return (result.stdout ?? '').trim();
-  }
-
-  /** Only the pre-test sweep of a stale container is best-effort. */
-  function stopAndRemove(failClosed: boolean): void {
-    try {
-      docker('rm', '-f', containerName);
-    } catch (err) {
-      if (failClosed) throw err;
-    }
-  }
 
   return {
     containerName,
@@ -356,97 +241,65 @@ export function createDisposablePostgres(label: string): DisposablePostgres {
     async start(): Promise<void> {
       const plan = planDisposablePostgresProvision(process.env);
 
-      if (plan.kind === 'container') {
-        dockerCmd = plan.dockerCmd;
-        resolvedMode = 'container';
-        assignedPort = await allocatePort();
-        console.log(
-          `\n[${label}-pg] Mode: container. Allocated dynamic port: ${assignedPort}`,
-        );
-        stopAndRemove(false);
+      resolvedMode = 'database';
+      // assertEphemeralBase already ran inside planDisposablePostgresProvision.
+      const templateDb = resolveTemplateDatabase(process.env);
+      // Keep plan.baseUrl unchanged when no template is configured (local roles
+      // may lack access to the `postgres` DB). When cloning a dedicated template,
+      // connect admin to `postgres` so it never holds a session on templateDb.
+      adminUrl = templateDb ? withDatabase(plan.baseUrl, 'postgres') : plan.baseUrl;
+      assignedPort = Number(new URL(plan.baseUrl).port || 5432);
+      console.log(
+        `\n[${label}-pg] Mode: database` +
+          `${process.env.MUN0021_PG_BASE_URL ? ' (explicit MUN0021_PG_BASE_URL)' : ' (DATABASE_URL)'}` +
+          `${templateDb ? `, template=${templateDb}` : ''}. ` +
+          `Creating disposable database: ${scratchDatabase}`,
+      );
 
-        console.log(`[${label}-pg] Starting disposable container: ${containerName}`);
-        docker(
-          'run', '-d',
-          '--name', containerName,
-          '-e', `POSTGRES_USER=${PG_USER}`,
-          '-e', `POSTGRES_PASSWORD=${PG_PASS}`,
-          '-e', `POSTGRES_DB=${baseDatabase}`,
-          '-p', `127.0.0.1:${assignedPort}:5432`,
-          PG_IMAGE,
-        );
-        started = true;
-        connectionString =
-          `postgresql://${PG_USER}:${PG_PASS}@localhost:${assignedPort}/${baseDatabase}?schema=public`;
-      } else {
-        resolvedMode = 'database';
-        // assertEphemeralBase already ran inside planDisposablePostgresProvision.
-        const templateDb = resolveTemplateDatabase(process.env);
-        // Keep plan.baseUrl unchanged when no template is configured (local roles
-        // may lack access to the `postgres` DB). When cloning a dedicated template,
-        // connect admin to `postgres` so it never holds a session on templateDb.
-        adminUrl = templateDb ? withDatabase(plan.baseUrl, 'postgres') : plan.baseUrl;
-        assignedPort = Number(new URL(plan.baseUrl).port || 5432);
-        console.log(
-          `\n[${label}-pg] Mode: database` +
-            `${process.env.MUN0021_PG_BASE_URL ? ' (explicit MUN0021_PG_BASE_URL)' : ' (no docker escalation available)'}` +
-            `${templateDb ? `, template=${templateDb}` : ''}. ` +
-            `Creating disposable database: ${scratchDatabase}`,
-        );
-
-        await waitForReady(adminUrl, label);
-        const admin = new Client({ connectionString: adminUrl });
-        await admin.connect();
-        try {
-          // Identifier is generated here from a fixed prefix and a UUID
-          // fragment, so it cannot carry caller-controlled SQL.
-          if (templateDb) {
-            // Serialize concurrent CREATE DATABASE ... TEMPLATE calls across
-            // parallel Jest workers via PG advisory lock to prevent SQLSTATE 55006.
-            // Because templateDb is a dedicated, never-written snapshot (e.g. muneral_tpl),
-            // terminating idle backends on templateDb can never disrupt any running spec.
-            const lockKey = `muneral_disposable_tpl_${templateDb}`;
-            await admin.query('SELECT pg_advisory_lock(hashtext($1))', [lockKey]);
-            try {
-              await admin.query(
-                `SELECT pg_terminate_backend(pid) FROM pg_stat_activity
-                  WHERE datname = $1 AND pid <> pg_backend_pid()`,
-                [templateDb],
-              );
-              await admin.query(`DROP DATABASE IF EXISTS "${scratchDatabase}"`);
-              await admin.query(`CREATE DATABASE "${scratchDatabase}" TEMPLATE "${templateDb}"`);
-            } finally {
-              await admin.query('SELECT pg_advisory_unlock(hashtext($1))', [lockKey]).catch(() => {});
-            }
-          } else {
-            await admin.query(`DROP DATABASE IF EXISTS "${scratchDatabase}"`);
-            await admin.query(`CREATE DATABASE "${scratchDatabase}"`);
-          }
-        } finally {
-          await admin.end();
-        }
-        started = true;
-        connectionString = withDatabase(plan.baseUrl, scratchDatabase);
-
-        console.log(`[${label}-pg] Waiting for PostgreSQL to accept connections...`);
-        await waitForReady(connectionString, label);
-
+      await waitForReady(adminUrl, label);
+      const admin = new Client({ connectionString: adminUrl });
+      await admin.connect();
+      try {
+        // Identifier is generated here from a fixed prefix and a UUID
+        // fragment, so it cannot carry caller-controlled SQL.
         if (templateDb) {
-          await assertCleanTemplateClone(connectionString, templateDb);
-          console.log(
-            `[${label}-pg] Cloned clean pre-migrated template database "${templateDb}" -> "${scratchDatabase}" (0 tasks rows verified).`,
-          );
-          return;
+          // Serialize concurrent CREATE DATABASE ... TEMPLATE calls across
+          // parallel Jest workers via PG advisory lock to prevent SQLSTATE 55006.
+          // Because templateDb is a dedicated, never-written snapshot (e.g. muneral_tpl),
+          // terminating idle backends on templateDb can never disrupt any running spec.
+          const lockKey = `muneral_disposable_tpl_${templateDb}`;
+          await admin.query('SELECT pg_advisory_lock(hashtext($1))', [lockKey]);
+          try {
+            await admin.query(
+              `SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+                WHERE datname = $1 AND pid <> pg_backend_pid()`,
+              [templateDb],
+            );
+            await admin.query(`DROP DATABASE IF EXISTS "${scratchDatabase}"`);
+            await admin.query(`CREATE DATABASE "${scratchDatabase}" TEMPLATE "${templateDb}"`);
+          } finally {
+            await admin.query('SELECT pg_advisory_unlock(hashtext($1))', [lockKey]).catch(() => {});
+          }
+        } else {
+          await admin.query(`DROP DATABASE IF EXISTS "${scratchDatabase}"`);
+          await admin.query(`CREATE DATABASE "${scratchDatabase}"`);
         }
-
-        console.log(`[${label}-pg] Applying migrations...`);
-        await applyMigrations(connectionString, label);
-        console.log(`[${label}-pg] All migrations applied.`);
-        return;
+      } finally {
+        await admin.end();
       }
+      started = true;
+      connectionString = withDatabase(plan.baseUrl, scratchDatabase);
 
       console.log(`[${label}-pg] Waiting for PostgreSQL to accept connections...`);
       await waitForReady(connectionString, label);
+
+      if (templateDb) {
+        await assertCleanTemplateClone(connectionString, templateDb);
+        console.log(
+          `[${label}-pg] Cloned clean pre-migrated template database "${templateDb}" -> "${scratchDatabase}" (0 tasks rows verified).`,
+        );
+        return;
+      }
 
       console.log(`[${label}-pg] Applying migrations...`);
       await applyMigrations(connectionString, label);
@@ -457,115 +310,38 @@ export function createDisposablePostgres(label: string): DisposablePostgres {
       if (!started) return;
       const failures: string[] = [];
 
-      if (resolvedMode === 'database') {
-        console.log(`\n[${label}-pg] Dropping disposable database: ${scratchDatabase}`);
-        const admin = new Client({ connectionString: adminUrl });
-        try {
-          await admin.connect();
-          await admin.query(
-            `SELECT pg_terminate_backend(pid) FROM pg_stat_activity
-              WHERE datname = $1 AND pid <> pg_backend_pid()`,
-            [scratchDatabase],
-          );
-          await admin.query(`DROP DATABASE IF EXISTS "${scratchDatabase}"`);
-          const remaining = await admin.query(
-            'SELECT 1 FROM pg_database WHERE datname = $1',
-            [scratchDatabase],
-          );
-          if (remaining.rowCount && remaining.rowCount > 0) {
-            failures.push(`disposable database survived cleanup: ${scratchDatabase}`);
-          }
-        } catch (err) {
-          failures.push(
-            `database cleanup failed: ${err instanceof Error ? err.message : String(err)}`,
-          );
-        } finally {
-          try {
-            await admin.end();
-          } catch {
-            // Already closed.
-          }
-        }
-        console.log(
-          `[${label}-pg] Cleanup evidence: database=${scratchDatabase} dropped from the ` +
-          'per-job PostgreSQL service. No shared or production database was touched.',
-        );
-        if (failures.length > 0) {
-          throw new Error(`Disposable PostgreSQL cleanup failed: ${failures.join('; ')}`);
-        }
-        return;
-      }
-
-      console.log(`\n[${label}-pg] Removing container: ${containerName}`);
+      console.log(`\n[${label}-pg] Dropping disposable database: ${scratchDatabase}`);
+      const admin = new Client({ connectionString: adminUrl });
       try {
-        stopAndRemove(true);
+        await admin.connect();
+        await admin.query(
+          `SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+            WHERE datname = $1 AND pid <> pg_backend_pid()`,
+          [scratchDatabase],
+        );
+        await admin.query(`DROP DATABASE IF EXISTS "${scratchDatabase}"`);
+        const remaining = await admin.query(
+          'SELECT 1 FROM pg_database WHERE datname = $1',
+          [scratchDatabase],
+        );
+        if (remaining.rowCount && remaining.rowCount > 0) {
+          failures.push(`disposable database survived cleanup: ${scratchDatabase}`);
+        }
       } catch (err) {
         failures.push(
-          `docker removal failed: ${err instanceof Error ? err.message : String(err)}`,
+          `database cleanup failed: ${err instanceof Error ? err.message : String(err)}`,
         );
+      } finally {
+        try {
+          await admin.end();
+        } catch {
+          // Already closed.
+        }
       }
-
-      const cmd = dockerCmd ?? ['docker'];
-      const inspect = spawnSync(cmd[0], [...cmd.slice(1), 'inspect', containerName], {
-        encoding: 'utf8',
-        stdio: 'pipe',
-      });
-      if (inspect.error) {
-        failures.push(`docker inspect failed: ${inspect.error.message}`);
-      } else if (inspect.status === 0) {
-        failures.push(`container still exists after removal: ${containerName}`);
-      } else if (!/no such object/i.test(String(inspect.stderr))) {
-        failures.push(
-          `docker inspect returned unclassified failure ${inspect.status}: ${String(inspect.stderr).slice(0, 300)}`,
-        );
-      }
-
-      const remaining = spawnSync(
-        cmd[0],
-        [...cmd.slice(1), 'ps', '-a', '--filter', `name=${containerName}`, '--format', '{{.Names}}'],
-        { encoding: 'utf8', stdio: 'pipe' },
-      );
-      if (remaining.error || remaining.status !== 0) {
-        failures.push(
-          `docker ps cleanup verification failed: ${
-            remaining.error?.message ?? String(remaining.stderr).slice(0, 300)
-          }`,
-        );
-      } else if (String(remaining.stdout).trim()) {
-        failures.push(`container survived cleanup: ${String(remaining.stdout).trim()}`);
-      }
-
-      // Docker's userland-proxy can leave the host port in LISTEN for a short
-      // window after `docker rm -f`. Poll before fail-closed so a race does not
-      // turn an otherwise green suite red (measured on PR #328 lint-and-test).
-      const portReleased = await waitForPortReleased(assignedPort, label);
-      if (portReleased.error) {
-        failures.push(`listener verification failed: ${portReleased.error}`);
-      } else if (!portReleased.released) {
-        failures.push(`port ${assignedPort} remains in LISTEN state`);
-      }
-
-      const volumes = spawnSync(
-        cmd[0],
-        [...cmd.slice(1), 'volume', 'ls', '--filter', `name=${containerName}`, '--format', '{{.Name}}'],
-        { encoding: 'utf8', stdio: 'pipe' },
-      );
-      if (volumes.error || volumes.status !== 0) {
-        failures.push(
-          `volume verification failed: ${
-            volumes.error?.message ?? String(volumes.stderr).slice(0, 300)
-          }`,
-        );
-      } else if (String(volumes.stdout).trim()) {
-        failures.push(`task-named volume survived cleanup: ${String(volumes.stdout).trim()}`);
-      }
-
       console.log(
-        `[${label}-pg] Cleanup evidence: container=${containerName} port=${assignedPort} ` +
-        `database=${connectionString.replace(/:[^:@]+@/, ':****@')}`,
+        `[${label}-pg] Cleanup evidence: database=${scratchDatabase} dropped from the ` +
+        'base server. No shared or production database was touched.',
       );
-      console.log(`[${label}-pg] No shared or production database was touched.`);
-
       if (failures.length > 0) {
         throw new Error(`Disposable PostgreSQL cleanup failed: ${failures.join('; ')}`);
       }

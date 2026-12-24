@@ -2,82 +2,43 @@
 set -euo pipefail
 IFS=$'\n\t'
 
-# MUN-0020 disposable PostgreSQL harness.
-# Creates a task-owned PostgreSQL container with a random host port, applies
-# all committed migrations, runs contract proofs, and removes every trace on
-# exit. Accepts no secrets, prints no credentials, exposes no fixed port.
+# MUN-0020 execution-authority database proofs.
+# Runs on an existing, empty test database that the caller names in
+# MUNERAL_SMOKE_DATABASE_URL (a database whose name ends in "_test"). It applies
+# all committed migrations and runs the contract proofs. It starts no server.
+# Without that variable it fails: an unrun proof is not a passing one.
+# The password belongs in PGPASSWORD or a password file, not in the URL.
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 PRISMA_DIR="$(cd -- "$SCRIPT_DIR/.." && pwd)"
 REPO_ROOT="$(cd -- "$PRISMA_DIR/../../.." && pwd)"
 
-CONTAINER_NAME="mun0020_smoke_${$}_$(date +%s)"
-PG_PORT="$(( 20000 + RANDOM % 30000 ))"
-PG_USER="postgres"
-PG_DB="mun0020_smoke"
-created_container=0
-
-cleanup() {
-  set +e
-  if [[ "$created_container" -eq 1 ]]; then
-    sudo -n docker rm -f "$CONTAINER_NAME" >/dev/null 2>&1
-  fi
-  set -e
-}
-
-verify_no_residue() {
-  if sudo -n docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qxF "$CONTAINER_NAME"; then
-    echo "container residue remains after cleanup: $CONTAINER_NAME" >&2
-    return 1
-  fi
-}
-
-on_exit() {
-  local status="$?"
-  trap - EXIT
-  cleanup
-  if ! verify_no_residue; then
-    status=1
-  fi
-  exit "$status"
-}
-trap on_exit EXIT
-
-# ---- Spin up disposable PostgreSQL ----
-sudo -n docker run -d --rm \
-  --name "$CONTAINER_NAME" \
-  -p "127.0.0.1:${PG_PORT}:5432" \
-  -e POSTGRES_PASSWORD=smoke_no_secret \
-  -e POSTGRES_USER="$PG_USER" \
-  -e POSTGRES_DB="$PG_DB" \
-  postgres:18 \
-  >/dev/null
-created_container=1
-
-# ---- Wait for the final PostgreSQL server, not the temporary init server ----
-# The official image briefly accepts connections while initializing, then
-# shuts that temporary server down before starting the final postmaster.
-for i in $(seq 1 30); do
-  if sudo -n docker logs "$CONTAINER_NAME" 2>&1 |
-       grep -qF 'PostgreSQL init process complete; ready for start up.' &&
-     sudo -n docker exec "$CONTAINER_NAME" \
-       pg_isready -U "$PG_USER" -d "$PG_DB" -q 2>/dev/null; then
-    break
-  fi
-  if [[ "$i" -eq 30 ]]; then
-    echo "PostgreSQL did not become ready within 30s" >&2
-    exit 1
-  fi
-  sleep 1
-done
-echo 'MUNERAL_EXEC_AUTH_PHASE_FINAL_POSTGRES_READY'
+if [[ -z "${MUNERAL_SMOKE_DATABASE_URL:-}" ]]; then
+  echo 'NOT_MEASURED: execution-authority database proofs: MUNERAL_SMOKE_DATABASE_URL is not set' >&2
+  exit 3
+fi
+pg_url="$MUNERAL_SMOKE_DATABASE_URL"
+pg_db="${pg_url%%\?*}"
+pg_db="${pg_db##*/}"
+if [[ ! "$pg_db" =~ ^[A-Za-z0-9_]+_test$ || "$pg_db" == *prod* ]]; then
+  echo "refusing database name '$pg_db': it must end in _test and not contain prod" >&2
+  exit 2
+fi
 
 pg_psql() {
-  sudo -n docker exec -i "$CONTAINER_NAME" \
-    psql -U "$PG_USER" -d "$PG_DB" -v ON_ERROR_STOP=1 -At "$@"
+  psql "$pg_url" -X -v ON_ERROR_STOP=1 -At "$@"
 }
 
-pg_url="postgresql://${PG_USER}:smoke_no_secret@127.0.0.1:${PG_PORT}/${PG_DB}"
+if ! table_count="$(pg_psql -c "SELECT count(*) FROM pg_catalog.pg_tables WHERE schemaname = 'public'")"; then
+  echo 'the test database does not answer' >&2
+  exit 1
+fi
+if [[ "$table_count" != '0' ]]; then
+  echo "refusing: the test database already has $table_count public tables, it must be empty" >&2
+  exit 2
+fi
+echo 'MUNERAL_EXEC_AUTH_PHASE_FINAL_POSTGRES_READY'
+
 export MUN0020_DB_URL="$pg_url"
 
 # ---- Apply all committed migrations in order ----
@@ -204,18 +165,6 @@ echo 'MUNERAL_EXEC_AUTH_ROLLBACK_PROOF_PASS'
 (cd "$REPO_ROOT" && DATABASE_URL="$pg_url" pnpm exec prisma generate >/dev/null)
 echo 'MUNERAL_EXEC_AUTH_PHASE_PRISMA_CLIENT_GENERATED'
 
-# Verify TCP connectivity via docker exec before spawning Jest
-for i in $(seq 1 10); do
-  if sudo -n docker exec "$CONTAINER_NAME" \
-       pg_isready -U "$PG_USER" -d "$PG_DB" -q 2>/dev/null; then
-    break
-  fi
-  if [[ "$i" -eq 10 ]]; then
-    echo "PostgreSQL not ready in container after 10 attempts" >&2
-    exit 1
-  fi
-  sleep 1
-done
 service_status=0
 service_output="$(cd "$PRISMA_DIR/.." && MUN0020_DB_URL="$pg_url" npx jest --testPathPattern='execution-authority.service-smoke' --no-coverage --forceExit 2>&1)" ||
   service_status="$?"
@@ -249,8 +198,4 @@ if [[ -z "${service_passed:-}" || -z "${service_total:-}" ]] ||
   exit 1
 fi
 
-# ---- Verify task-owned container is the only one touched ----
-cleanup
-verify_no_residue
-trap - EXIT
 echo 'MUNERAL_EXEC_AUTH_REAL_PG_SMOKE_PASS'

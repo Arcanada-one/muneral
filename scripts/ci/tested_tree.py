@@ -23,7 +23,7 @@ SUITE_JOB = "lint-and-test"
 TREE_STEP = "Confirm tested-tree reuse proof"
 FULL_SUITE_STEPS = {
     TREE_STEP, "Install dependencies", "ESLint machine report",
-    "TypeScript machine report", "Build", "Apply DB migrations",
+    "TypeScript machine report", "Build", "Database tests NOT_MEASURED (no PostgreSQL in CI)",
     "Jest machine report", "Vitest machine report", "Verify structure machine report",
     "Collect ErrorLedger",
 }
@@ -34,7 +34,7 @@ TREE_LOG_LINE = re.compile(
 )
 # Candidate identity for the complete, independently reviewable CI workflow.
 # Reuse remains false until a reviewer recomputes this from the whole workflow.
-QUALIFIED_WORKFLOW_SHA256 = "f2b3eebd66bf96b3a7b46699a19415472acb07dcaa42755352e647766e5b04c8"
+QUALIFIED_WORKFLOW_SHA256 = "f25531e0a947765f8f6b4c15208164977ab6ca0d2b3e850b01d0e04660140ea3"
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):

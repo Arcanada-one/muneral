@@ -47,6 +47,9 @@ import { SyncController } from '../src/sync/sync.controller.js';
 import { MigrationController } from '../src/migration/migration.controller.js';
 const jest = _jestRuntime as unknown as typeof globalThis.jest;
 
+// The graph only needs a well-formed URL to compile; nothing listens here and no query is made.
+process.env.DATABASE_URL ??= 'postgresql://placeholder:placeholder@127.0.0.1:1/placeholder';
+
 /**
  * Stub that satisfies any consumer of WebhooksService without registering a
  * BullMQ queue (which would require a live Redis connection).

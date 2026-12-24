@@ -77,27 +77,8 @@ jobs:
         startsWith(github.head_ref, 'integration/') ||
         contains(github.event.pull_request.labels.*.name, 'ci:run')
       )
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_USER: test
-          POSTGRES_PASSWORD: test
-          POSTGRES_DB: muneral_test
-        options: >-
-          --health-cmd pg_isready
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-          --tmpfs /var/lib/postgresql/data:rw,noexec,nosuid
-        ports:
-          # MUN: container port only -- Docker picks a free HOST port and
-          # Actions publishes it as job.services.postgres.ports['5432'].
-          # A fixed `5432:5432` died with "address already in use" before
-          # any test ran: `ci-general` resolves to several runners and one
-          # of them already serves Postgres on 5432. The job now runs
-          # anywhere instead of only where that port happens to be free.
-          - 5432
+    # No database server in CI. The database suites are listed by name as NOT_MEASURED until test
+    # logins on the shared test server exist (scripts/ci/database_tests.py).
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
       - name: Prepare reports directory
@@ -134,51 +115,16 @@ jobs:
         # Run from repo root so prisma.config.ts (root) resolves apps/api/prisma/schema.prisma
         run: pnpm exec prisma generate
         env:
-          DATABASE_URL: postgresql://test:test@localhost:${{ job.services.postgres.ports['5432'] }}/muneral_test
+          # generate reads the schema and opens no connection; the config only needs the variable.
+          DATABASE_URL: postgresql://placeholder:placeholder@localhost:5432/placeholder
       - name: Build
         id: build
         if: needs.tested-tree.outputs.reuse != 'true'
         continue-on-error: true
         run: pnpm --filter @muneral/api build
-      - name: Apply DB migrations
+      - name: Database tests NOT_MEASURED (no PostgreSQL in CI)
         if: needs.tested-tree.outputs.reuse != 'true'
-        # Run from repo root — prisma.config.ts at root, schema at apps/api/prisma/schema.prisma
-        run: pnpm exec prisma migrate deploy
-        env:
-          DATABASE_URL: postgresql://test:test@localhost:${{ job.services.postgres.ports['5432'] }}/muneral_test
-      - name: Snapshot dedicated pre-migrated PG template DB
-        if: needs.tested-tree.outputs.reuse != 'true'
-        # Immutable snapshot cloned before any test writes; serial specs continue to use muneral_test.
-        run: |
-          pnpm --filter @muneral/api exec node <<'NODE'
-          const { Client } = require('pg');
-          (async () => {
-            const admin = new Client({ connectionString: process.env.PG_ADMIN_URL });
-            await admin.connect();
-            try {
-              await admin.query(
-                'SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()',
-                ['muneral_test'],
-              );
-              await admin.query('DROP DATABASE IF EXISTS "muneral_tpl"');
-              await admin.query('CREATE DATABASE "muneral_tpl" TEMPLATE "muneral_test"');
-            } finally {
-              await admin.end();
-            }
-          })().catch((err) => {
-            console.error(err);
-            process.exit(1);
-          });
-          NODE
-        env:
-          PG_ADMIN_URL: postgresql://test:test@localhost:${{ job.services.postgres.ports['5432'] }}/postgres
-      - name: Test semantic aggregate readback against disposable PostgreSQL
-        id: semantic_readback_db
-        if: needs.tested-tree.outputs.reuse != 'true'
-        continue-on-error: true
-        run: node apps/api/scripts/semantic-aggregate-readback.mjs
-        env:
-          DATABASE_URL: postgresql://test:test@localhost:${{ job.services.postgres.ports['5432'] }}/muneral_test
+        run: python3 -I -B scripts/ci/database_tests.py
       - name: Jest machine report
         id: jest
         if: needs.tested-tree.outputs.reuse != 'true'
@@ -191,18 +137,15 @@ jobs:
           # ts-jest via CLI --transform avoids 137 redundant full-program typechecks without modifying
           # tracked apps/api/package.json or tsconfig.test.json (preserving mutation-evidence hashes);
           # --concurrency 4 matches GitHub-hosted ubuntu-latest's 4 vCPUs.
+          ignore="$(python3 -I -B scripts/ci/database_tests.py --pattern)"
           NODE_OPTIONS=--experimental-vm-modules \
             pnpm --filter @muneral/api exec node scripts/run-jest-isolated.mjs \
+              "--testPathIgnorePatterns=${ignore}" \
               --concurrency 4 \
               --min-test-files 100 \
               --testTimeout=30000 \
               --transform '{"^.+\\.ts$":["ts-jest",{"tsconfig":"<rootDir>/tsconfig.test.json","useESM":true,"isolatedModules":true,"diagnostics":false}]}' \
               --json --outputFile ../../reports/jest.json
-        env:
-          DATABASE_URL: postgresql://test:test@localhost:${{ job.services.postgres.ports['5432'] }}/muneral_test
-          MUN0020_DB_URL: postgresql://test:test@localhost:${{ job.services.postgres.ports['5432'] }}/muneral_test
-          MUN0021_PG_BASE_URL: postgresql://test:test@localhost:${{ job.services.postgres.ports['5432'] }}/postgres
-          MUN0021_PG_TEMPLATE_DB: muneral_tpl
       - name: Collect ErrorLedger
         id: collect
         if: always() && needs.tested-tree.outputs.reuse != 'true'
@@ -213,7 +156,6 @@ jobs:
           cat > "${RUNNER_TEMP}/error-ledger/step-outcomes.txt" <<'EOF'
           build_types=${{ steps.build_types.outcome }}
           build=${{ steps.build.outcome }}
-          semantic_readback_db=${{ steps.semantic_readback_db.outcome }}
           jest=${{ steps.jest.outcome }}
           EOF
           python3 - <<'PY' > "${RUNNER_TEMP}/error-ledger/run-meta.json"
@@ -288,7 +230,14 @@ jobs:
             bash scripts/ci/semantic-readback-caller-contract.test.sh
           }
 
+          run_no_database_server() {
+            python3 -I -B scripts/ci/test_no_database_server.py &&
+            python3 -I -B scripts/ci/no_database_server.py &&
+            python3 -I -B scripts/ci/database_tests.py --check
+          }
+
           checks=(
+            no_database_server
             opsbot_secret_gate_test
             runner_broker_preflight_test
             tested_tree_unit
@@ -299,6 +248,7 @@ jobs:
             canary_red_test
           )
 
+          run_check no_database_server run_no_database_server &
           run_check opsbot_secret_gate_test bash scripts/ci/opsbot-secret-gate.test.sh &
           run_check runner_broker_preflight_test bash scripts/ci/runner-broker-preflight.test.sh &
           run_check tested_tree_unit python3 -I scripts/ci/test_tested_tree.py &
@@ -439,6 +389,7 @@ jobs:
         run: |
           mkdir -p reports "${RUNNER_TEMP}/error-ledger"
           cat > "${RUNNER_TEMP}/error-ledger/step-outcomes.txt" <<'EOF'
+          no_database_server=${{ steps.contract_tests.outputs.no_database_server || steps.contract_tests.outcome }}
           opsbot_secret_gate_test=${{ steps.contract_tests.outputs.opsbot_secret_gate_test || steps.contract_tests.outcome }}
           runner_broker_preflight_test=${{ steps.contract_tests.outputs.runner_broker_preflight_test || steps.contract_tests.outcome }}
           tested_tree_unit=${{ steps.contract_tests.outputs.tested_tree_unit || steps.contract_tests.outcome }}
@@ -613,10 +564,9 @@ jobs:
     # job, and a skipped check is not a red one. `deploy` does not depend on this job, so its
     # dependency graph is unchanged.
     needs: [lint-and-test, graph-admission-setup]
-    if: >-
-      always() &&
-      github.event_name == 'pull_request' &&
-      github.event.pull_request.head.repo.full_name == github.repository
+    # Off: the called workflow starts its own PostgreSQL server. It is a pinned vendored bundle,
+    # so it is not edited here; it comes back when its database step can run without one.
+    if: false
     # The workflow file is the program repository's own, vendored byte-for-byte from the pinned SHA
     # below (its sha256 is recorded in .github/graph-admission/BUNDLE.json). It is called LOCALLY
     # because the cross-repository reference to the reusable workflow of the PRIVATE program

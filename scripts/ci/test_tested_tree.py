@@ -316,7 +316,7 @@ class TestedTreeQualificationTests(unittest.TestCase):
         *_, workflow = fixture()
         mutations = (
             (b"node-version: 26.13.0", b"node-version: 25.1.0"),
-            (b"image: postgres:16", b"image: postgres:17"),
+            (b"run: python3 -I -B scripts/ci/database_tests.py", b"run: python3 -I -B scripts/ci/other.py"),
             (
                 b"actions/setup-node@820762786026740c76f36085b0efc47a31fe5020",
                 b"actions/setup-node@main",
