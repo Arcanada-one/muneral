@@ -120,6 +120,8 @@ curl -X POST https://api.muneral.com/api/v1/migration/batches \
 
 - [muneral.com](https://muneral.com) — Landing page
 - [Laboratory of Autonomous Systems and Technologies (LAST)](https://arcanada.ai) — Arcanada Laboratory
+- Contact: mail@arcanada.ai
+- Status: Live (site + API health), as shown on the [project page](https://arcanada.ai/en/ecosystem/munera).
 
 ## License
 
